@@ -355,6 +355,8 @@ void Stop();
 // icon: "" = Lixeira, "pack:<nome>" = icones\sequoia\<nome>.png, senão o caminho de um programa
 // no: o texto do outro botão ("" = Cancelar). Devolve false se já havia um alerta aberto (este não aparece)
 bool Confirm(const std::wstring& title, const std::wstring& info, const std::wstring& yes, std::function<void()> onYes, const std::wstring& icon = L"", const std::wstring& no = L"");
+bool Prompt(HWND owner, const std::wstring& title, const std::wstring& info, const std::wstring& yes,
+            std::function<void()> onYes, const std::wstring& icon, const std::wstring& cancel);
 }
 namespace progresso {  // janela de progresso do Windows (copiar, mover, apagar...) trocada pela do Finder (progresso.cpp)
 bool Create(HINSTANCE hi);
@@ -640,6 +642,8 @@ struct Piece {  // px, nas coordenadas da janela
     D2D1_RECT_F r; float radius;
     // gosma (comum/vidro.h): a peça é a cápsula `cap` unida aos círculos `circ` (o Spotlight soltando os círculos)
     bool goo = false; D2D1_RECT_F cap{}; float capR = 0; std::vector<D2D1_ELLIPSE> circ; unsigned broken = 0;
+    // entalhe (Ilha Dinâmica em estilo Notch): orelhas côncavas em cima (notchRt) e cantos redondos embaixo (notchRb), px
+    bool notch = false; float notchRt = 0; float notchRb = 0;
 };
 // várias peças de vidro soltas numa janela só (módulos da Central): cada uma com a lente dela e a tinta;
 // o contorno fica por conta de quem desenha por cima
