@@ -1491,8 +1491,11 @@ int ShowMenu(int itemIndex, const std::vector<ctxmenu::Item>& items) {
         ctxmenu::AboveNext();
     } else  // dos lados: ao lado do ícone, centrado nele (à direita o menu vira para a esquerda sozinho: não cabe)
         pt.y -= (LONG)std::lround((items.size() * 22 * sc + 12 * sc) / 2);
+    ShowWindow(g_owner, SW_SHOWNA);  // escondida fora do menu: visível, recebia o foco ao minimizar a janela da frente (#199)
     SetForegroundWindow(g_owner);
-    return ctxmenu::ShowItems(g_owner, pt, items);
+    int id = ctxmenu::ShowItems(g_owner, pt, items);
+    ShowWindow(g_owner, SW_HIDE);
+    return id;
 }
 
 std::vector<std::wstring> LatestDownloads(int n) {
@@ -1665,6 +1668,7 @@ void ContextMenu(int i) {
 
 void BackgroundMenu() {
     POINT c; GetCursorPos(&c);
+    ShowWindow(g_owner, SW_SHOWNA);  // escondida fora do menu: visível, recebia o foco ao minimizar a janela da frente (#199)
     SetForegroundWindow(g_owner);
     if (!Vert()) { c.y = ToScreen(0, g_bg.top - 8).y; ctxmenu::AboveNext(); }  // como o menu dos ícones: logo acima do Dock
     std::wstring tema = shell::Setting(L"tema", L"auto");
@@ -1673,6 +1677,7 @@ void BackgroundMenu() {
                                                MI(Tr(L"Aparência Automática"), 4, tema != L"claro" && tema != L"escuro"),
                                                MI(Tr(L"Aparência Clara"), 5, tema == L"claro"), MI(Tr(L"Aparência Escura"), 6, tema == L"escuro"), MSep(),
                                                MI(Tr(L"Ajustes do Dock…"), 3) });
+    ShowWindow(g_owner, SW_HIDE);
     if (id >= 4 && id <= 6) {
         shell::SetSetting(L"tema", id == 4 ? L"auto" : id == 5 ? L"claro" : L"escuro");
         dock::ApplyTheme();
@@ -2189,7 +2194,7 @@ bool dock::Create(HINSTANCE hi) {
         g_back = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, bc.lpszClassName, L"", WS_POPUP,
                                  0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
     }
-    g_owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, oc.lpszClassName, L"", WS_POPUP | WS_VISIBLE, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
+    g_owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, oc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
     WNDCLASSW tc{}; tc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
         if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
         if (m == WM_NCHITTEST) return HTTRANSPARENT;  // o clique vai para a janela dos ícones, por cima

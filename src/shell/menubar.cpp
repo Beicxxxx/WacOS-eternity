@@ -1539,8 +1539,10 @@ void ShowAt(int hit, const std::vector<ctxmenu::Item>& items, std::function<void
         pt = { wr.left + (LONG)std::lround((g_hits[hit].r.left + g_hits[hit].r.right) / 2 * sc), wr.top - (LONG)std::lround(4 * sc) };
         ctxmenu::AboveNext();
     }
+    ShowWindow(g_owner, SW_SHOWNA);  // escondida fora do menu: visível, recebia o foco ao minimizar a janela da frente (#199)
     SetForegroundWindow(g_owner);  // o menu fecha se a janela dona não estiver na frente
     int id = ctxmenu::ShowItems(g_owner, pt, items);
+    ShowWindow(g_owner, SW_HIDE);
     g_closedHit = hit; g_closedHitAt = GetTickCount();
     g_open = -1;
     Render();
@@ -2184,7 +2186,7 @@ bool menubar::Create(HINSTANCE hi) {
     RegisterClassW(&wc);
     WNDCLASSW oc{}; oc.lpfnWndProc = DefWindowProcW; oc.hInstance = hi; oc.lpszClassName = L"ShellDonoDosMenus";
     RegisterClassW(&oc);
-    g_owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, oc.lpszClassName, L"", WS_POPUP | WS_VISIBLE, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
+    g_owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, oc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
     SetLayeredWindowAttributes(g_owner, 0, 0, LWA_ALPHA);
     g_bar = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"Barra de menus", WS_POPUP,
                             0, 0, GetSystemMetrics(SM_CXSCREEN), menubar::Height(), nullptr, nullptr, hi, nullptr);

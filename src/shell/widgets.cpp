@@ -957,9 +957,13 @@ void Menu(Widget* wd, POINT pt) {  // wd nulo: "Editar Widgets…" da mesa (só 
     HWND fg = GetForegroundWindow();
     DWORD ft = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
     bool att = ft && ft != me && AttachThreadInput(me, ft, TRUE);
+    // visível só enquanto o menu está aberto: sempre visível, o Windows passava o foco para ela ao minimizar
+    // a janela da frente, e o teclado ia para uma janela invisível (#199)
+    ShowWindow(g_menuOwner, SW_SHOWNA);
     SetForegroundWindow(g_menuOwner);
     if (att) AttachThreadInput(me, ft, FALSE);
     int id = ctxmenu::ShowItems(g_menuOwner, pt, items);
+    ShowWindow(g_menuOwner, SW_HIDE);
     if (id == 3) {
         std::wstring exe = shell::dir + L"\\" EXE_WEATHER;
         shell::Abrir(L"open", exe.c_str(), L"--meu-local", shell::dir.c_str(), SW_SHOWNORMAL);
@@ -1138,7 +1142,7 @@ void widgets::Create(HINSTANCE hi) {
     RegisterClassW(&gc);
     g_ghost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, gc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
     g_ghostS.hwnd = g_ghost;
-    g_menuOwner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, tc.lpszClassName, L"", WS_POPUP | WS_VISIBLE, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
+    g_menuOwner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, tc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
     SetLayeredWindowAttributes(g_menuOwner, 0, 0, LWA_ALPHA);
     apps::ours.push_back(g_menuOwner);
     apps::ours.push_back(g_ghost);

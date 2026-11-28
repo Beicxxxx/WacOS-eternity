@@ -2111,3 +2111,15 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
     para conferir". Confere e atualiza pela instalação normal (Programs\WacOS, WacOSSetup --atualizar).
   Compilado (build.cmd shell, build.cmd ajustes; build-rust.ps1 -Zip). Não instalado.
   DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.
+[2026-11-28 22:30] Issues da noite de 28/11 (C++ e Rust):
+  - #199 (interface "trava" depois de minimizar): as janelas donas dos menus do Dock, da barra de menus e dos widgets
+    eram WS_VISIBLE (invisíveis, em -32000). Ao minimizar a janela da frente o Windows passava o foco para uma delas
+    (o log do usuário: "frente: ShellWidgetsRelogio") e o teclado ia para uma janela invisível. Agora ficam escondidas
+    e só aparecem (SW_SHOWNA) enquanto o menu está aberto (dock, menubar, widgets).
+  - #205: encaixe nos cantos de baixo com janela de tamanho mínimo maior que o quarto (Finder: 640x420 pt) crescia para
+    baixo e saía da tela. Encostada na borda de baixo/direita, a janela sobe/vai para a esquerda até caber
+    (encaixe.cpp Place e o MacJanelaEncaixar da DLL; encaixe.rs e mj5.rs).
+  - #246: "Sobre o Firefox"/Zen com o conteúdo deslocado até mover a janela: depois do SWP_FRAMECHANGED do anexar,
+    janelas Mozilla* ganham 1 px de movimento e voltam (macjanela.cpp Attach; mj5.rs attach).
+  Compilado (build.cmd shell, build.cmd janelas; build-rust.ps1 -Zip). Não instalado, não testado ao vivo.
+  DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.
