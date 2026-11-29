@@ -848,12 +848,55 @@ void DrawIcons(ID2D1RenderTarget* rt) {
 // de outro programa ali dentro, a mesa vira transparente (janela em camadas, alfa por pixel): só os ícones, sobre
 // um fundo de alfa 1/255 (invisível, mas ainda recebe os cliques da mesa: seleção, botão direito, arrastar).
 bool g_live;
+// Papel de parede animado: o papel de parede é uma janela de outro programa atrás da mesa transparente, então o
+// brilho é medido na tela de verdade, atrás do nome. BitBlt da tela sem CAPTUREBLT não inclui janelas em camadas, e a
+// mesa transparente é uma: sai o papel de parede sem os nossos ícones. Medir a cada desenho seria caro (no modo
+// transparente cada desenho é a tela inteira) e o papel muda o tempo todo: o Tick mede a cada ~2 s e guarda por
+// posição do nome. Mediana (não média): o que sobrar de texto por cima não decide. Com folga (escurece acima de 0,72,
+// volta abaixo de 0,62) para o nome não ficar trocando de cor num papel de parede que oscila perto do limite.
+std::map<std::pair<int, int>, bool> g_liveLight;
+std::pair<int, int> LabelKey(const D2D1_RECT_F& lb) { return { (int)std::lround(lb.left), (int)std::lround(lb.top) }; }
+bool MeasureLiveLum(const Mon& m, const D2D1_RECT_F& lb, float* lum) {
+    int x = m.r.left + (int)lb.left, y = m.r.top + (int)lb.top;
+    int w = std::clamp((int)(lb.right - lb.left), 1, 400), h = std::clamp((int)(lb.bottom - lb.top), 1, 80);
+    HDC scr = GetDC(nullptr);
+    if (!scr) return false;
+    HDC dc = CreateCompatibleDC(scr);
+    BITMAPINFO bi{}; bi.bmiHeader = { sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB };
+    BYTE* bits = nullptr;
+    HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&bits, nullptr, 0) : nullptr;
+    bool ok = false;
+    if (bmp && bits) {
+        HGDIOBJ old = SelectObject(dc, bmp);
+        if (BitBlt(dc, 0, 0, w, h, scr, x, y, SRCCOPY)) {  // sem CAPTUREBLT: as janelas em camadas ficam de fora
+            GdiFlush();
+            UINT32 hist[256] = {};
+            for (int i = 0; i < w * h; i++) {
+                const BYTE* p = bits + i * 4;  // BGRA
+                hist[std::min(255, (int)std::lround(0.2126f * p[2] + 0.7152f * p[1] + 0.0722f * p[0]))]++;
+            }
+            UINT32 half = (UINT32)(w * h) / 2, acc = 0;
+            int med = 0;
+            for (; med < 255 && (acc += hist[med]) <= half; med++) {}
+            *lum = med / 255.f;
+            ok = true;
+        }
+        SelectObject(dc, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (dc) DeleteDC(dc);
+    ReleaseDC(nullptr, scr);
+    return ok;
+}
+void RefreshLiveLabels();  // abaixo, depois do LabelBox
+
 // Papel de parede claro (branco, por exemplo): o nome branco do ícone sumia (issue #161). Mede o brilho médio do papel
-// de parede atrás do nome: se for claro, o nome sai escuro. No papel de parede animado a mesa é transparente e o
-// papel não está aqui; fica o nome branco.
+// de parede atrás do nome: se for claro, o nome sai escuro. No papel de parede animado o papel de parede não está na
+// mesa: vale a medida da tela (acima).
 bool LabelOnLight(const D2D1_RECT_F& lb) {
+    if (g_live) { auto it = g_liveLight.find(LabelKey(lb)); return it != g_liveLight.end() && it->second; }
     Mon* p = Primary();
-    if (!p || !p->wallDC || !p->wall || g_live) return false;
+    if (!p || !p->wallDC || !p->wall) return false;
     static HDC dc = nullptr; static HBITMAP bmp = nullptr; static BYTE* bits = nullptr;
     if (!dc) {
         BITMAPINFO bi{}; bi.bmiHeader = { sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB };
@@ -920,15 +963,60 @@ void Invalidate(Mon& m) {
     last = now;
     PaintLayered(m);
 }
+// Com o papel de parede animado a mesa fica transparente, e por baixo dela apareciam também os ícones da mesa do
+// Explorador (SHELLDLL_DefView, filha da Progman ou da WorkerW), ao lado dos nossos. Enquanto a mesa está
+// transparente a lista de ícones do Explorador fica escondida. A janela escondida leva a propriedade abaixo: só as
+// marcadas voltam (ao sair do modo animado, ao fechar a mesa e no vigia, se o Shell cair), e uma mesa sem ícones
+// escolhida pelo usuário no Explorador não é mexida.
+const wchar_t* const PROP_ICONES = L"WacOSEscondeuIcones";
+template <class F> void ForEachExplorerIconView(F f) {
+    DWORD me = GetCurrentProcessId();
+    auto in = [&](HWND parent) {
+        for (HWND dv = nullptr; parent && (dv = FindWindowExW(parent, dv, L"SHELLDLL_DefView", nullptr));) {
+            DWORD pid = 0; GetWindowThreadProcessId(dv, &pid);
+            if (pid && pid != me) f(dv);
+        }
+    };
+    in(FindWindowW(L"Progman", nullptr));
+    for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, L"WorkerW", nullptr));) in(w);
+}
+int HideExplorerIcons() {
+    int n = 0;
+    ForEachExplorerIconView([&](HWND dv) {
+        if (!IsWindowVisible(dv)) return;
+        SetPropW(dv, PROP_ICONES, (HANDLE)1);
+        ShowWindow(dv, SW_HIDE);
+        n++;
+    });
+    return n;
+}
+int RestoreExplorerIcons() {  // também roda no vigia (outro processo): sem Log
+    int n = 0;
+    ForEachExplorerIconView([&](HWND dv) {
+        if (!GetPropW(dv, PROP_ICONES)) return;
+        RemovePropW(dv, PROP_ICONES);
+        ShowWindow(dv, SW_SHOWNA);
+        n++;
+    });
+    return n;
+}
+
 void SetLive(bool on) {
-    if (on == g_live) return;
+    if (on == g_live) {
+        // o Explorador pode recriar a mesa com o modo animado ligado: a lista nova nasce visível
+        if (on && HideExplorerIcons()) Log(L"mesa: ícones da mesa do Explorador escondidos de novo (mesa recriada)");
+        return;
+    }
     g_live = on;
+    if (on) { if (HideExplorerIcons()) Log(L"mesa: ícones da mesa do Explorador escondidos (papel de parede animado)"); }
+    else if (RestoreExplorerIcons()) Log(L"mesa: ícones da mesa do Explorador de volta");
     for (auto& m : g_mons) {
         LONG ex = GetWindowLongW(m.h, GWL_EXSTYLE);
         SetWindowLongW(m.h, GWL_EXSTYLE, on ? (ex | WS_EX_LAYERED) : (ex & ~WS_EX_LAYERED));
         if (on) PaintLayered(m);
         else { if (m.rt) m.rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_DEFAULT); RedrawWindow(m.h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN); }
     }
+    RefreshLiveLabels();  // já em camadas: a medida da tela não pega a própria mesa (desligado: só limpa)
     Log(L"mesa: papel de parede animado %ls", on ? L"detectado: a mesa fica transparente (só os ícones)" : L"saiu: a mesa volta a desenhar o papel de parede");
 }
 
@@ -1606,6 +1694,7 @@ void DestroyDesk() {
     g_mons.clear();
     if (g_drop) { g_drop->Release(); g_drop = nullptr; }
     Log(L"mesa: janelas da mesa fechadas");
+    if (g_live && RestoreExplorerIcons()) Log(L"mesa: ícones da mesa do Explorador de volta");
     g_live = false;  // as janelas novas nascem opacas; o Tick confere de novo
 }
 
@@ -1713,11 +1802,33 @@ bool AnyUwpWindow() {
     return any;
 }
 
+// a cor de cada nome sobre o papel de parede animado (LabelOnLight): mede de novo e redesenha se alguma mudou
+void RefreshLiveLabels() {
+    Mon* p = Primary();
+    if (!g_live || !p) { g_liveLight.clear(); return; }
+    std::map<std::pair<int, int>, bool> novo;
+    bool mudou = false;
+    for (auto& it : g_items) {
+        if (it.col < 0 && it.row < 0) continue;  // ainda sem lugar na mesa
+        D2D1_RECT_F lb = LabelBox(it);
+        auto k = LabelKey(lb);
+        auto a = g_liveLight.find(k);
+        bool antes = a != g_liveLight.end() && a->second;
+        float lum = 0;
+        bool claro = MeasureLiveLum(*p, lb, &lum) ? (antes ? lum > 0.62f : lum > 0.72f) : antes;
+        novo[k] = claro;
+        if (claro != antes) mudou = true;
+    }
+    if (novo.size() != g_liveLight.size()) mudou = true;
+    g_liveLight.swap(novo);
+    if (mudou) Redraw();
+}
+
 // máquina de estados, a cada 500 ms
 void Tick() {
-    {   // papel de parede animado entrou ou saiu (a cada ~2 s)
+    {   // papel de parede animado entrou ou saiu (a cada ~2 s); com ele, a cor dos nomes acompanha o papel de parede
         static int n;
-        if (++n % 4 == 0 && !g_mons.empty()) SetLive(LiveWallpaperNow());
+        if (++n % 4 == 0 && !g_mons.empty()) { SetLive(LiveWallpaperNow()); RefreshLiveLabels(); }
     }
     // explorer=0 / explorer=1 / explorer=fundo mandam. Sem o ajuste e com o Shell como shell do Windows: fundo.
     // Sem nenhum Explorador na sessão o Windows não liga o desfoque (transparência): o vidro do Dock, da barra e
@@ -2102,6 +2213,7 @@ void mesa::Stop(bool restartExplorer) {
     if (g_ctl) KillTimer(g_ctl, 1);
     if (!restartExplorer) {  // caiu / fim da sessão: só o que é seguro aqui; o vigia abre o Explorador
         if (g_minChanged) { SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, sizeof(g_origMin), &g_origMin, 0); g_minChanged = false; }
+        if (g_live) RestoreExplorerIcons();
         return;
     }
     if (g_endEvent) SetEvent(g_endEvent);  // saída normal: o vigia não faz nada
@@ -2317,6 +2429,8 @@ bool mesa::Watchdog(const wchar_t* cmdLine) {
                 if ((!wcscmp(c, L"Shell_TrayWnd") || !wcscmp(c, L"Shell_SecondaryTrayWnd")) && !IsWindowVisible(h)) ShowWindow(h, SW_SHOWNOACTIVATE);
                 return TRUE;
             }, 0);
+            // os ícones da mesa do Explorador que o Shell escondeu (papel de parede animado) voltam
+            if (RestoreExplorerIcons()) vlog(L"ícones da mesa do Explorador devolvidos");
             FILETIME c{}, e{}, k{}, u{};
             double lived = GetProcessTimes(proc, &c, &e, &k, &u)
                 ? ((((ULONGLONG)e.dwHighDateTime << 32) | e.dwLowDateTime) - (((ULONGLONG)c.dwHighDateTime << 32) | c.dwLowDateTime)) / 1e7 : 0;
