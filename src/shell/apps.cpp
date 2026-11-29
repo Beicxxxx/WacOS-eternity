@@ -770,13 +770,18 @@ static std::wstring PackIconFor(const App& a) {
         { L"windowsterminal", L"terminal" }, { L"wt", L"terminal" }, { L"taskmgr", L"activitymonitor" }, { L"monitoratividade", L"activitymonitor" }, { L"monitordeatividade", L"activitymonitor" }, { L"notas", L"notes" }, { L"sequoiacalculator", L"calculator" }, { L"sequoiaterminal", L"terminal" }, { L"sequoiaactivitymonitor", L"activitymonitor" }, { L"sequoianotes", L"notes" }, { L"sequoiasettings", L"settings" }, { L"systemsettings", L"settings" }, { L"ajustes", L"settings" }, { L"ajustesdosistema", L"settings" },
         { L"mbam", L"malwarebytes" }, { L"steamwebhelper", L"steam" }, { L"ms-teams", L"teams" }, { L"olk", L"outlook" },
         { L"photoshop", L"photoshop" }, { L"illustrator", L"illustrator" }, { L"sublime_text", L"sublimetext" },
+        { L"quicktime", L"quicktimeplayer" },
     };
     std::wstring exeBase = a.exe.substr(a.exe.find_last_of(L'\\') + 1);
     if (exeBase.size() > 4) exeBase.resize(exeBase.size() - 4);
     // issue #84: navegadores feitos sobre o Chromium (Helium, Chromium, Ungoogled...) também se chamam chrome.exe e
     // ganhavam o ícone do Google Chrome. O chrome.exe só vale como Chrome dentro de uma pasta do Google.
     if (Norm(exeBase) == L"chrome" && Lower(a.exe).find(L"\\google\\") == std::wstring::npos) exeBase.clear();
-    for (const std::wstring& k : { Norm(a.name), Norm(exeBase) }) {
+    // os nossos apps (WacOS<App>.exe): o nome vem na língua do WacOS ("Danh bạ", "Lembretes"), que não é o nome do
+    // arquivo do ícone; sem o "WacOS" o nome do .exe é o nome em inglês (WacOSContacts -> Contacts.png)
+    std::wstring nossa = Norm(exeBase);
+    nossa = nossa.rfind(L"wacos", 0) == 0 ? nossa.substr(5) : L"";
+    for (const std::wstring& k : { Norm(a.name), Norm(exeBase), nossa }) {
         if (k.empty()) continue;
         auto it = pack.find(k);
         if (it != pack.end()) return it->second;
