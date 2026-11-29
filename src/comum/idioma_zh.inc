@@ -2039,3 +2039,5 @@
 { L"Social", L"社交" },
 { L"Fundo de vidro", L"玻璃背景" },
 { L"Deixa a ilha com transparência em vidro (Liquid Glass ou fosco), como o Dock e os outros módulos.", L"让灵动岛使用和程序坞等模块一致的半透明玻璃效果（Liquid Glass 或磨砂）。" },
+{ L"Letra da Unidade", L"驱动器号" },
+{ L"Enter Abre o Item (F2 Renomeia)", L"按 Return 键打开项目（F2 重新命名）" },

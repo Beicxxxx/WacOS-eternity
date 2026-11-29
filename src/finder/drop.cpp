@@ -107,7 +107,7 @@ public:
     STDMETHODIMP DragOver(DWORD keys, POINTL pt, DWORD* eff) override {
         DWORD allowed = *eff;
         DropSpot s = SpotAt(pt);
-        bool overFolder = s.kind == DropSpot::FOLDER && (s.item >= 0 || s.row >= 0) && !s.path.empty();
+        bool overFolder = s.kind == DropSpot::FOLDER && (s.item >= 0 || s.row >= 0) && !s.path.empty() && !s.programa;  // programa: não abre como pasta
         if (!overFolder) springPath_.clear();
         else if (s.path != springPath_) { springPath_ = s.path; springSince_ = GetTickCount(); }
         else if (GetTickCount() - springSince_ > 900) {

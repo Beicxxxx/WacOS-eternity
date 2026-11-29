@@ -1801,3 +1801,5 @@
 { L"Ligue a edição do WacOS reescrita em Rust em Ajustes do Sistema > Experimental > BETA-TEST. Ela ainda está em teste e dá para voltar para esta edição a qualquer momento.", L"시스템 설정 > 실험적 기능 > BETA-TEST에서 Rust로 다시 작성한 WacOS 에디션을 켜십시오. 아직 테스트 중이며 언제든지 이 에디션으로 돌아올 수 있습니다." },
 { L"Abrir Ajustes", L"설정 열기" },
 { L"Agora não", L"나중에" },
+{ L"Letra da Unidade", L"드라이브 문자" },
+{ L"Enter Abre o Item (F2 Renomeia)", L"Return 키로 항목 열기(F2로 이름 변경)" },

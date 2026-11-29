@@ -2037,3 +2037,5 @@
 { L"Perth", L"Perth" },
 { L"Brisbane", L"Brisbane" },
 { L"Social", L"Mạng xã hội" },
+{ L"Letra da Unidade", L"Ký tự ổ đĩa" },
+{ L"Enter Abre o Item (F2 Renomeia)", L"Enter mở mục (F2 đổi tên)" },

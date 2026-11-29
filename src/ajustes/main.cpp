@@ -636,6 +636,30 @@ void Go(int delta) {
     Invalidate();
 }
 
+// Issue #292: a busca só olhava o nome do painel e umas palavras-chave; "gênio" não achava a opção do efeito. Agora
+// cada painel é montado uma vez (na primeira busca) e entram no texto procurado os títulos dos grupos, os rótulos, as
+// descrições e as opções de cada linha, no português do código e na língua do WacOS.
+std::vector<std::wstring> g_sideTexto;  // por item da barra lateral
+std::vector<bool> g_sideFeito;
+const std::wstring& TextoDoPainel(int i) {
+    auto& items = SidebarItems();
+    if (g_sideTexto.size() != items.size()) { g_sideTexto.assign(items.size(), std::wstring()); g_sideFeito.assign(items.size(), false); }
+    std::wstring& t = g_sideTexto[i];
+    if (!g_sideFeito[i]) { g_sideFeito[i] = true;
+        t.clear();
+        auto add = [&t](const std::wstring& s) { if (s.empty()) return; t += L' '; t += s; const wchar_t* tr = Tr(s.c_str()); if (s != tr) { t += L' '; t += tr; } };
+        try {
+            aj::Page pg = items[i].build();
+            for (auto& g : pg.groups) {
+                add(g.title); add(g.subtitle);
+                for (auto& r : g.rows) { add(r.label); add(r.detail); add(r.button); for (auto& o : r.options) add(o); }
+            }
+        } catch (...) {}
+        for (auto& ch : t) ch = towlower(ch);
+    }
+    return t;
+}
+
 void UpdateSideVisible() {
     g_sideVisible.clear();
     auto& items = SidebarItems();
@@ -644,7 +668,7 @@ void UpdateSideVisible() {
     for (int i = 0; i < (int)items.size(); i++) {
         if (items[i].id == L"conta") continue;  // é o cabeçalho da conta, no topo
         if (!q.empty()) {
-            std::wstring hay = items[i].name + L" " + Tr(items[i].name) + L" " + items[i].keywords;
+            std::wstring hay = items[i].name + L" " + Tr(items[i].name) + L" " + items[i].keywords + TextoDoPainel(i);
             for (auto& ch : hay) ch = towlower(ch);
             if (hay.find(q) == std::wstring::npos) continue;
         }

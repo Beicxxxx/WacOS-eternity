@@ -415,6 +415,7 @@ static bool g_pathBar = false;  // barra de caminho embaixo: desligada, como no 
 // Alt segurado revela a barra por um instante (Option no Mac, issue #152); SyncFooterH refaz a altura do rodapé.
 static bool g_altPath = false;
 static bool PathBarOn() { return g_pathBar || g_altPath; }
+static bool g_enterAbre = false;  // issue #302: Enter abre o item, F2 renomeia (como no Explorador); padrão: Enter renomeia, como no Mac
 static void SyncFooterH() { Lay::FOOTER_H = Lay::STATUS_H + (PathBarOn() ? Lay::PATH_H : 0); }
 static void AltPathDown() {
     if (g_altPath || g_pathBar || g_renameIdx >= 0) return;
@@ -1881,6 +1882,13 @@ DropSpot DropSpotAt(POINT px) {
         if (g_ownDrag && g_items[i].sel) return d;  // pasta sobre ela mesma
         d.kind = DropSpot::FOLDER; d.path = g_items[i].path; d.item = i;
         return d;
+    }
+    // issue #208: arquivos soltos sobre um programa ou script abrem nele (como no Explorador): o alvo de soltar do
+    // próprio Windows para o arquivo cuida disso (passa os caminhos como argumentos)
+    if (i >= 0 && !g_items[i].sel) {
+        const wchar_t* ext = PathFindExtensionW(g_items[i].path.c_str());
+        for (const wchar_t* e : { L".exe", L".bat", L".cmd", L".com", L".lnk", L".ps1", L".vbs", L".js", L".py" })
+            if (!_wcsicmp(ext, e)) { d.kind = DropSpot::FOLDER; d.path = g_items[i].path; d.item = i; d.programa = true; return d; }
     }
     if (!g_ownDrag && !g_folder.empty()) { d.kind = DropSpot::FOLDER; d.path = g_folder; }  // na própria pasta de origem não faz nada
     return d;
@@ -5446,6 +5454,7 @@ static void SaveOptions() {
     if (g_sideWidthSet) fwprintf(f, L"larguraLateral=%g\n", Lay::SIDEBAR_W);
     if (ColLay::COL_W != 230) fwprintf(f, L"larguraColuna=%g\n", ColLay::COL_W);
     fwprintf(f, L"ocultos=%d\n", g_showHidden ? 1 : 0);
+    fwprintf(f, L"enterAbre=%d\n", g_enterAbre ? 1 : 0);
     fwprintf(f, L"lateralNuvem=%d\nlateralLocais=%d\nlateralEtiquetas=%d\n", g_sideCloud, g_sideDrives, g_sideTags);
     if (g_groupDl >= 0) fwprintf(f, L"grupoDownloads=%d\n", g_groupDl);
     if (g_hwnd && !g_reserva && !g_pick.on && IsWindowVisible(g_hwnd)) {
@@ -5486,6 +5495,7 @@ static void LoadOptions() {
         else if (k == L"lateralLocais") g_sideDrives = v != 0;
         else if (k == L"lateralEtiquetas") g_sideTags = v != 0;
         else if (k == L"barraCaminho") { g_pathBar = v != 0; SyncFooterH(); }
+        else if (k == L"enterAbre") g_enterAbre = v != 0;
         else if (k == L"larguraColuna") ColLay::COL_W = std::clamp((float)v, ColLay::COL_MIN, ColLay::COL_MAX);
         else if (k == L"larguraLateral") { Lay::SIDEBAR_W = std::clamp((float)v, Lay::SIDEBAR_MIN, Lay::SIDEBAR_MAX); g_sideWidthSet = true; }
         else if (k == L"listaGrande") g_listLarge = v != 0;
@@ -6289,6 +6299,7 @@ static bool HandleKey(UINT vk) {
     if ((alt && vk == VK_RIGHT) || (ctrl && vk == VK_OEM_6)) { GoForward(); return true; }
     if ((vk == VK_DELETE || (ctrl && vk == VK_BACK)) && g_tagView == VIEW_TRASH) { TrashVerb(SelectedPaths(), L"delete"); RefreshTagView(); return true; }
     if (vk == VK_DELETE || (ctrl && vk == VK_BACK)) { RunVerb("delete"); return true; }
+    if (vk == VK_RETURN && g_enterAbre) { OpenSelection(); return true; }  // issue #302: como no Explorador
     if (vk == VK_RETURN || vk == VK_F2) { if (SelCount() == 1) StartRename(g_focus); return true; }
     if (vk == VK_SPACE && !ctrl && !alt) { QlToggle(); return true; }
     if (vk == VK_F5) { Reload(); return true; }
@@ -7326,6 +7337,7 @@ static void FinderSettings() {
     items.push_back(sep);
     { ctxmenu::Item c; c.label = Tr(L"Mostrar Arquivos Ocultos"); c.id = 50; c.checked = g_showHidden; c.shortcut = L"Ctrl+Shift+."; items.push_back(c); }
     { ctxmenu::Item c; c.label = Tr(L"Mostrar Barra de Caminho"); c.id = 51; c.checked = g_pathBar; c.shortcut = L"Ctrl+Alt+P"; items.push_back(c); }
+    { ctxmenu::Item c; c.label = Tr(L"Enter Abre o Item (F2 Renomeia)"); c.id = 52; c.checked = g_enterAbre; items.push_back(c); }
     RECT wr; GetWindowRect(g_hwnd, &wr);
     POINT pt{ wr.left + (wr.right - wr.left) / 2 - (LONG)(110 * g_scale), wr.top + (LONG)(60 * g_scale) };
     int id = ctxmenu::ShowItems(g_hwnd, pt, items);
@@ -7355,6 +7367,9 @@ static void FinderSettings() {
     } else if (id == 51) {
         g_pathBar = !g_pathBar;
         SyncFooterH();
+        SaveOptions();
+    } else if (id == 52) {
+        g_enterAbre = !g_enterAbre;
         SaveOptions();
     }
     Invalidate();
@@ -7412,7 +7427,8 @@ static void MakeBodyFormats() {
 static void CreateFormats() {
     // A fonte do macOS (SF Pro) é usada só se estiver instalada neste PC: a licença da Apple não
     // permite distribuí-la junto com o app. Sem ela, a Inter é a alternativa livre mais próxima.
-    std::wstring ui = PickFamily({ L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" });
+    // issue #283: no tema Mac OS X (Leopard), Lucida (Grande no Mac; a Lucida Sans Unicode do Windows)
+    std::wstring ui = PickFamily({ semaforo::Leopard() ? L"Lucida Sans Unicode" : L"SF Pro Text", L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" });
     g_uiFamily = ui;
     // Peso do corpo do texto. Com a SF Pro, Regular fica igual ao Mac (comparado com a referência);
     // a Inter Regular parece fina perto do macOS, então ela vai em Medium.

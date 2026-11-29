@@ -6,6 +6,7 @@
 #include <shobjidl.h>
 #include <wincodec.h>
 #include "../comum/docicone.h"
+#include "../comum/semaforo.h"  // semaforo::Leopard(): a fonte do tema Mac OS X (issue #283)
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <dcomp.h>
@@ -34,7 +35,10 @@ static bool HasFamily(const wchar_t* name) {
 bool ui::Init() {
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d))) return false;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw))) return false;
-    for (auto f : { L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" }) if (HasFamily(f)) { family = f; break; }
+    // issue #283: no tema Mac OS X (Leopard) todo o texto é em Lucida (Grande no Mac; a Lucida Sans Unicode do Windows
+    // é o mesmo desenho), não a SF do macOS novo
+    if (semaforo::Leopard() && HasFamily(L"Lucida Sans Unicode")) family = L"Lucida Sans Unicode";
+    else for (auto f : { L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" }) if (HasFamily(f)) { family = f; break; }
     if (!HasFamily(L"Segoe Fluent Icons")) iconFamily = L"Segoe MDL2 Assets";
     Log(L"fonte: %ls, ícones: %ls", family.c_str(), iconFamily.c_str());
     // Fontes carregadas numa thread logo no começo: o DirectWrite abre o arquivo de cada fonte no primeiro texto

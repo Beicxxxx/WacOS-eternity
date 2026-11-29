@@ -1801,3 +1801,5 @@
 { L"Ligue a edição do WacOS reescrita em Rust em Ajustes do Sistema > Experimental > BETA-TEST. Ela ainda está em teste e dá para voltar para esta edição a qualquer momento.", L"Włącz wersję WacOS przepisaną w Rust w Ustawieniach systemowych > Eksperymentalne > BETA-TEST. Jest wciąż testowana i w każdej chwili możesz wrócić do tej wersji." },
 { L"Abrir Ajustes", L"Otwórz Ustawienia" },
 { L"Agora não", L"Nie teraz" },
+{ L"Letra da Unidade", L"Litera dysku" },
+{ L"Enter Abre o Item (F2 Renomeia)", L"Enter otwiera elementy (F2 zmienia nazwę)" },

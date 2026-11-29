@@ -136,6 +136,7 @@ struct DropSpot {
     int item = -1;      // item do conteúdo destacado
     int row = -1;       // linha da barra lateral destacada
     int seg = -1;       // trecho da barra de caminho destacado
+    bool programa = false;  // FOLDER sobre um programa (.exe, .bat...): ele abre com os arquivos (issue #208)
 };
 DropSpot DropSpotAt(POINT clientPx);
 void SetDropFeedback(const DropSpot& spot);

@@ -1815,3 +1815,4 @@
 { L"sem conexão", L"no connection" },
 { L"Espaço", L"Space" },
 { L"Letra da Unidade", L"Drive Letter" },
+{ L"Enter Abre o Item (F2 Renomeia)", L"Return Opens Items (F2 Renames)" },

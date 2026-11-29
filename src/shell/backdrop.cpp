@@ -563,6 +563,12 @@ std::map<std::wstring, int> st_frameBy;               // quadros por classe de j
 // mudando (Lively: ~58 quadros/s, o tempo todo) remonta o vidro a 30/s, não a 60: o vidro parado sobre um papel de
 // parede animado custava uma montagem a cada quadro da tela e roubava a fluidez das animações
 std::atomic<bool> st_nonDesk{ true };
+// Issue #276: com um papel de parede animado (Wallpaper Engine) a placa de vídeo fica ocupada, e cada montagem do
+// vidro real esperava por ela: 6 travadas de mais de 1 s em 4 min (até 5 s; medido por quem reportou). Quando só o
+// papel de parede mudou, o ritmo se ajusta sozinho: a montagem demorou, a próxima espera mais (até 1 s); voltou a
+// ser rápida, o ritmo sobe de novo até 30/s. Janela mexendo ou conteúdo de app atrás do vidro seguem a 60/s.
+double g_papelGap = 33;     // ms entre montagens quando só o papel de parede mudou
+bool g_pollSoPapel = false; // a montagem pedida agora é só pelo papel de parede
 std::mutex st_mx;
 void Dump();
 double CapturasMb(size_t& n);  // memória de vídeo segura pelas capturas (2 quadros por janela)
@@ -599,18 +605,19 @@ LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         // (frameDirty, ver Poll)
         if (w == 1) frameDirty = true; else capDirty = true;
         static double last = 0;
-        bool soPapel = w == 1 && !capDirty && !st_nonDesk.load();  // só o papel de parede animado: 30 por segundo
-        double gap = soPapel ? 33.0 : 15.5;
-        if (anim::Now() - last >= gap) { last = anim::Now(); st_nonDesk = false; Poll(w != 1); }
-        else SetTimer(h, T_RG + 1, soPapel ? 33 : 16, nullptr);  // cedo demais: monta no próximo tique (uma vez só)
+        bool soPapel = w == 1 && !capDirty && !st_nonDesk.load();  // só o papel de parede animado: até 30 por segundo
+        double gap = soPapel ? g_papelGap : 15.5;
+        if (anim::Now() - last >= gap) { last = anim::Now(); g_pollSoPapel = soPapel; st_nonDesk = false; Poll(w != 1); }
+        else SetTimer(h, T_RG + 1, soPapel ? (UINT)g_papelGap : 16, nullptr);  // cedo demais: monta no próximo tique (uma vez só)
         return 0;
     }
     // o que ficou pendente; o temporizador só existe enquanto há algo (antes acordava 60 vezes/s sempre)
     if (m == WM_TIMER && w == T_RG + 1) {
         KillTimer(h, T_RG + 1);
+        g_pollSoPapel = !capDirty && !st_nonDesk.load();
         st_nonDesk = false;
         Poll(false);
-        if (frameDirty || capDirty) SetTimer(h, T_RG + 1, 16, nullptr);
+        if (frameDirty || capDirty) SetTimer(h, T_RG + 1, g_pollSoPapel && !capDirty ? (UINT)g_papelGap : 16, nullptr);
         return 0;
     }
     if (m == WM_TIMER && w == T_RG && g_busy) return 0;
@@ -1238,7 +1245,8 @@ void Poll(bool refresh) {
         for (auto& a : GlassAreas()) if (!Inside(a, composed)) { capDirty = true; allDirty = true; break; }
     }
     bool go = capDirty.exchange(false);
-    if (!go && frameDirty && anim::Now() - lastFrameCompose >= 15) go = true;
+    const bool soPapel = !go && g_pollSoPapel;
+    if (!go && frameDirty && anim::Now() - lastFrameCompose >= (soPapel ? g_papelGap - 1 : 15)) go = true;
     if (!go) return;
     frameDirty = false;
     lastFrameCompose = anim::Now();
@@ -1256,6 +1264,16 @@ void Poll(bool refresh) {
     double ms = anim::Now() - t0;
     st_msSoma += ms; st_msMax = std::max(st_msMax, ms);
     if (ms > 12 && slow++ < 20) Log(L"vidro real: montagem lenta, %.1f ms", ms);
+    if (soPapel) {  // issue #276: o ritmo do papel de parede animado segue o tempo da montagem
+        double antes = g_papelGap;
+        if (ms > 25) g_papelGap = std::min(1000.0, std::max(g_papelGap * 2, ms * 4));
+        else if (ms < 10) g_papelGap = std::max(33.0, g_papelGap * 0.85);
+        static DWORD ultimoLog = 0;
+        if ((antes < 200) != (g_papelGap < 200) && GetTickCount() - ultimoLog > 60000) {
+            ultimoLog = GetTickCount();
+            Log(L"vidro real: papel de parede animado %ls (montagem %.0f ms, uma a cada %.0f ms)", g_papelGap >= 200 ? L"em ritmo lento" : L"em ritmo normal", ms, g_papelGap);
+        }
+    } else if (ms > 250) g_papelGap = std::max(g_papelGap, 250.0);  // a placa está engasgada: o papel de parede espera
 }
 
 bool Init() {

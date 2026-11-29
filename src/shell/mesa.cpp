@@ -2072,6 +2072,7 @@ LRESULT CALLBACK CtlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 // Win+D sem o Explorador: minimiza as janelas dos apps; de novo, devolve
 std::vector<HWND> g_shown;
+HWND g_frenteAntes = nullptr;  // a janela que estava na frente quando a mesa apareceu (issue #297)
 void ShowDesktopToggle() {
     // já voltaram por outro caminho (Dock, Alt+Tab)? Então este Win+D esconde de novo, em vez de "devolver" nada
     bool anyHidden = false;
@@ -2082,7 +2083,24 @@ void ShowDesktopToggle() {
         // (SW_RESTORE: a maximizada volta maximizada; a de cima é a última, e fica com o foco)
         for (auto it = g_shown.rbegin(); it != g_shown.rend(); ++it) if (IsWindow(*it) && IsIconic(*it)) ShowWindowAsync(*it, SW_RESTORE);
         g_shown.clear();
+        // issue #297: cada ShowWindowAsync roda na thread do próprio app, então a ordem de chegada não é garantida e uma
+        // maximizada de outro app podia terminar na frente da janela pequena que estava ativa. Depois que todas
+        // voltaram, a que estava na frente volta para a frente.
+        if (HWND f = g_frenteAntes; f && IsWindow(f)) std::thread([f] {
+            for (int i = 0; i < 10 && IsIconic(f); i++) Sleep(50);
+            Sleep(150);
+            if (IsWindow(f) && !IsIconic(f) && GetForegroundWindow() != f) {
+                SetWindowPos(f, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                shell::TrazPraFrente(f);
+            }
+        }).detach();
+        g_frenteAntes = nullptr;
         return;
+    }
+    {   // a janela da frente (a dona, se for um diálogo): é ela que volta para a frente
+        HWND f = GetForegroundWindow();
+        f = f ? GetAncestor(f, GA_ROOTOWNER) : nullptr;
+        g_frenteAntes = f && !apps::IsShellWindow(f) ? f : nullptr;
     }
     EnumWindows([](HWND h, LPARAM) -> BOOL {
         if (!IsWindowVisible(h) || IsIconic(h) || apps::IsShellWindow(h)) return TRUE;

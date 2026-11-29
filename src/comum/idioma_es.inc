@@ -1801,3 +1801,5 @@
 { L"Ligue a edição do WacOS reescrita em Rust em Ajustes do Sistema > Experimental > BETA-TEST. Ela ainda está em teste e dá para voltar para esta edição a qualquer momento.", L"Activa la edición de WacOS reescrita en Rust en Ajustes del Sistema > Experimental > BETA-TEST. Todavía está en pruebas y puedes volver a esta edición en cualquier momento." },
 { L"Abrir Ajustes", L"Abrir Ajustes" },
 { L"Agora não", L"Ahora no" },
+{ L"Letra da Unidade", L"Letra de unidad" },
+{ L"Enter Abre o Item (F2 Renomeia)", L"Intro abre los ítems (F2 cambia el nombre)" },

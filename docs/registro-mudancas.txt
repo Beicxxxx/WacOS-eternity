@@ -2146,3 +2146,21 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
     Widgets e app Tempo convertem na hora de mostrar (comum/temperatura.h, comum/src/temperatura.rs).
   Compilado (build.cmd, build.cmd janelas, cargo check). Não testado ao vivo.
   DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.
+
+[2026-11-29 21:30] Build-60 (rodada de issues e PRs; C++ em main, Rust em claude/rust-port-teste-23da8b)
+  - PRs mesclados aqui (não no GitHub ainda): #285 (brilho dos nomes da mesa fora da thread da interface; #278/#298),
+    #293 (pecofence_compat=1), #294 (Finder: ordem por letra da unidade, #210), #289 (Finder nasce na área útil),
+    #290 (Dock abre o Finder com só janelas do Explorador), #291 (widget largo alinhado à grade), #277 (vietnamita).
+  - #300: Terminal colava duas vezes com Ctrl+V (o 0x16 do WM_CHAR ia ao PSReadLine); o WM_CHAR de um Ctrl+letra
+    já tratado não vai mais ao shell.
+  - #297: Mostrar Mesa (canto ativo / Win+D) devolve a janela que estava na frente para a frente depois de restaurar.
+  - #283: tema Mac OS X (Leopard): a fonte padrão do Shell, dos apps, do menu de contexto, das dicas e do Finder é a
+    Lucida Sans Unicode (vale ao abrir o Shell/app de novo).
+  - #276: vidro real com papel de parede animado: o ritmo das montagens só do papel de parede se ajusta ao tempo da
+    montagem (33 ms a 1 s); log "vidro real: papel de parede animado em ritmo lento/normal".
+  - #281: PeaZip (peazip.exe, pea.exe) fora da barra do Mac.
+  - #292: a busca dos Ajustes procura também os títulos, rótulos, descrições e opções de cada painel.
+  - #302: Finder > Ajustes: "Enter Abre o Item (F2 Renomeia)" (opcoes.txt enterAbre=1).
+  - #208: Finder: arquivos soltos sobre um .exe/.bat/.cmd/.lnk/.ps1/... abrem nele (alvo de soltar do Windows).
+  Compilado (build.cmd). Não testado ao vivo.
+  DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.

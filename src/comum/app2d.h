@@ -56,7 +56,8 @@ inline bool Init() {
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d);
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw);
     if (!d2d || !dw) return false;
-    family = HasFont(L"SF Pro Text") ? L"SF Pro Text" : HasFont(L"Inter") ? L"Inter" : L"Segoe UI";
+    // issue #283: no tema Mac OS X (Leopard) o texto é em Lucida, não a SF do macOS novo
+    family = semaforo::Leopard() && HasFont(L"Lucida Sans Unicode") ? L"Lucida Sans Unicode" : HasFont(L"SF Pro Text") ? L"SF Pro Text" : HasFont(L"Inter") ? L"Inter" : L"Segoe UI";
     return true;
 }
 

@@ -1801,3 +1801,5 @@
 { L"Ligue a edição do WacOS reescrita em Rust em Ajustes do Sistema > Experimental > BETA-TEST. Ela ainda está em teste e dá para voltar para esta edição a qualquer momento.", L"Rust ile yeniden yazılan WacOS sürümünü Sistem Ayarları > Deneysel > BETA-TEST bölümünden açın. Hâlâ test aşamasındadır ve istediğiniz zaman bu sürüme geri dönebilirsiniz." },
 { L"Abrir Ajustes", L"Ayarları Aç" },
 { L"Agora não", L"Şimdi Değil" },
+{ L"Letra da Unidade", L"Sürücü harfi" },
+{ L"Enter Abre o Item (F2 Renomeia)", L"Enter öğeleri açar (F2 yeniden adlandırır)" },

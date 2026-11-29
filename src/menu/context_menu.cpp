@@ -20,6 +20,7 @@
 #include <cstdarg>
 #include <cmath>
 #include "context_menu.h"
+#include "../comum/semaforo.h"  // semaforo::Leopard(): a fonte do tema Mac OS X
 #include <d3d11.h>
 #include "../comum/gpu.h"
 #include <d2d1_1.h>
@@ -1484,7 +1485,8 @@ static HRESULT InvokeCmd(HWND h, ShellMenu& sm, UINT cmd, POINT pt, const std::w
 static void PickFont() {
     IDWriteFontCollection* fc = nullptr;
     if (FAILED(g_dw->GetSystemFontCollection(&fc))) return;
-    for (const wchar_t* f : { L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" }) {  // SF Pro só se instalada
+    // issue #283: no tema Mac OS X (Leopard), Lucida (a do Windows: Lucida Sans Unicode), não a SF do macOS novo
+    for (const wchar_t* f : { semaforo::Leopard() ? L"Lucida Sans Unicode" : L"SF Pro Text", L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" }) {  // SF Pro só se instalada
         UINT32 idx; BOOL exists = FALSE;
         fc->FindFamilyName(f, &idx, &exists);
         if (exists) { g_font = f; break; }
