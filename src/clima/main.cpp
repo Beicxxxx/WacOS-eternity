@@ -294,8 +294,8 @@ void PaintGoldenWx() {
         } else Fill(r, dark ? Rgb(255, 255, 255, 0.08f) : Rgb(0, 0, 0, 0.05f), 14);
         if (i == g_sel) { br->SetColor(semaforo::Aqua() ? Rgb(0, 136, 255) : Rgb(10, 132, 255)); rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left + 1, r.top + 1, r.right - 1, r.bottom - 1), 13, 13), br, 2); }
         D2D1_COLOR_F tc = p.wx.ok ? white : text, tdim = p.wx.ok ? dim : gray;
-        Text(i == 0 ? std::wstring(Tr(L"Meu Local")) : p.name, g_tfSide, D2D1::RectF(r.left + 12, r.top + 8, r.right - 60, r.top + 30), tc);
-        if (i == 0) Text(p.name, g_tfSmall, D2D1::RectF(r.left + 12, r.top + 28, r.right - 60, r.top + 46), tdim);
+        Text(i == 0 ? std::wstring(Tr(L"Meu Local")) : Tr(p.name), g_tfSide, D2D1::RectF(r.left + 12, r.top + 8, r.right - 60, r.top + 30), tc);
+        if (i == 0) Text(Tr(p.name), g_tfSmall, D2D1::RectF(r.left + 12, r.top + 28, r.right - 60, r.top + 46), tdim);
         if (p.wx.ok) {
             Text(CondText(p.wx.code), g_tfSmall, D2D1::RectF(r.left + 12, r.bottom - 24, r.right - 60, r.bottom - 6), dim);
             wchar_t t[16]; swprintf_s(t, L"%d°", (int)std::lround(p.wx.temp));
@@ -319,7 +319,7 @@ void PaintGoldenWx() {
     rt->PushAxisAlignedClip(D2D1::RectF(X0, 52, sz.width, sz.height), D2D1_ANTIALIAS_MODE_ALIASED);
     float oy = -g_gScroll;
     wchar_t t[64];
-    Text(g_sel == 0 ? std::wstring(Tr(L"Meu Local")) : pl.name, g_tfCityG, D2D1::RectF(X0, oy + 94, sz.width, oy + 120), white);
+    Text(g_sel == 0 ? std::wstring(Tr(L"Meu Local")) : Tr(pl.name), g_tfCityG, D2D1::RectF(X0, oy + 94, sz.width, oy + 120), white);
     swprintf_s(t, L" %d°", (int)std::lround(w.temp));
     Text(t, g_tfTempG, D2D1::RectF(X0, oy + 118, sz.width, oy + 182), white);
     Text(CondText(w.code), g_tfCondG, D2D1::RectF(X0, oy + 177, sz.width, oy + 195), white);
@@ -472,8 +472,8 @@ void Paint() {
         } else Fill(r, dark ? Rgb(58, 58, 60) : Rgb(255, 255, 255), 12);
         D2D1_COLOR_F tc = pl.wx.ok ? white : text;
         if (i == g_sel) { br->SetColor(Rgb(10, 132, 255)); rt->DrawRoundedRectangle(D2D1::RoundedRect(r, 12, 12), br, 2.5f); }
-        Text(i == 0 ? std::wstring(Tr(L"Meu Local")) : pl.name, g_tfSide, D2D1::RectF(r.left + 12, r.top + 8, r.right - 60, r.top + 30), tc);
-        if (i == 0) Text(pl.name, g_tfSmall, D2D1::RectF(r.left + 12, r.top + 28, r.right - 60, r.top + 46), pl.wx.ok ? dim : gray);
+        Text(i == 0 ? std::wstring(Tr(L"Meu Local")) : Tr(pl.name), g_tfSide, D2D1::RectF(r.left + 12, r.top + 8, r.right - 60, r.top + 30), tc);
+        if (i == 0) Text(Tr(pl.name), g_tfSmall, D2D1::RectF(r.left + 12, r.top + 28, r.right - 60, r.top + 46), pl.wx.ok ? dim : gray);
         if (pl.wx.ok) {
             Text(CondText(pl.wx.code), g_tfSmall, D2D1::RectF(r.left + 12, r.bottom - 24, r.right - 60, r.bottom - 6), dim);
             wchar_t t[16]; swprintf_s(t, L"%d°", (int)std::lround(pl.wx.temp));
@@ -501,8 +501,8 @@ void Paint() {
     }
     if (!g_side) toggle(white);
     float cx = (SB + sz.width) / 2, W = sz.width - SB;
-    Text(g_sel == 0 ? std::wstring(Tr(L"Meu Local")) : pl.name, g_tfCity, D2D1::RectF(SB, 24, sz.width, 62), white);
-    if (g_sel == 0) Text(pl.name, g_tfSmallC, D2D1::RectF(SB, 58, sz.width, 76), dim);
+    Text(g_sel == 0 ? std::wstring(Tr(L"Meu Local")) : Tr(pl.name), g_tfCity, D2D1::RectF(SB, 24, sz.width, 62), white);
+    if (g_sel == 0) Text(Tr(pl.name), g_tfSmallC, D2D1::RectF(SB, 58, sz.width, 76), dim);
     wchar_t t[32]; swprintf_s(t, L" %d°", (int)std::lround(w.temp));
     Text(t, g_tfTemp, D2D1::RectF(SB, 70, sz.width, 170), white);
     Text(CondText(w.code), g_tfCond, D2D1::RectF(SB, 168, sz.width, 194), white);

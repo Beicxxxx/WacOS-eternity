@@ -165,6 +165,7 @@ extern std::vector<std::wstring> recent;  // ids dos últimos apps fechados (at�
 void Load(const std::wstring& finderExe);
 void Save();
 void Relabel();  // nomes dos nossos apps no idioma escolhido (Ajustes > Geral > Idioma)
+std::wstring OurName(const std::wstring& exe);  // nome de um dos nossos apps no idioma escolhido (caminho ou nome do .exe); vazio: não é nosso
 bool Refresh();                 // relê as janelas; true se algo mudou
 std::wstring IdOfWindow(HWND h);
 App* FindById(const std::wstring& id);

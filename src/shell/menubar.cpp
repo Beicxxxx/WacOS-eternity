@@ -261,7 +261,7 @@ const KeyCmd g_keyCmds[] = {
 };
 
 ctxmenu::Item K(int id) {
-    for (auto& k : g_keyCmds) if (k.id == id) { ctxmenu::Item i; i.label = Tr(k.label); i.id = id; i.shortcut = k.shortcut; return i; }
+    for (auto& k : g_keyCmds) if (k.id == id) { ctxmenu::Item i; i.label = Tr(k.label); i.id = id; i.shortcut = Tr(k.shortcut); return i; }
     return {};
 }
 ctxmenu::Item I(const std::wstring& label, int id, bool disabled = false, bool checked = false) {

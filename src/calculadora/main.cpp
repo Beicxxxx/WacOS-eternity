@@ -131,7 +131,7 @@ const std::vector<Cat> CATS = {
                  { Tr(L"Pés Quadrados"), L"ft²", 0.09290304 }, { Tr(L"Centímetros Quadrados"), L"cm²", 1e-4 } } },
     { Tr(L"Velocidade"), { { Tr(L"Quilômetros por Hora"), L"km/h", 1 / 3.6 }, { Tr(L"Metros por Segundo"), L"m/s", 1 }, { Tr(L"Milhas por Hora"), L"mph", 0.44704 },
                        { Tr(L"Nós"), L"kn", 1852.0 / 3600 } } },
-    { Tr(L"Tempo"), { { Tr(L"Segundos"), L"s", 1 }, { Tr(L"Minutos"), L"min", 60 }, { Tr(L"Horas"), L"h", 3600 }, { Tr(L"Dias"), L"d", 86400 }, { Tr(L"Semanas"), Tr(L"sem"), 604800 },
+    { TrPick(L"Tempo", L"Time"), { { Tr(L"Segundos"), L"s", 1 }, { Tr(L"Minutos"), L"min", 60 }, { Tr(L"Horas"), L"h", 3600 }, { Tr(L"Dias"), L"d", 86400 }, { Tr(L"Semanas"), Tr(L"sem"), 604800 },
                   { Tr(L"Anos"), Tr(L"anos"), 31557600 } } },
     { Tr(L"Dados"), { { Tr(L"Bytes"), L"B", 1 }, { Tr(L"Bits"), L"bit", 0.125 }, { Tr(L"Kilobytes"), L"KB", 1e3 }, { Tr(L"Megabytes"), L"MB", 1e6 }, { Tr(L"Gigabytes"), L"GB", 1e9 },
                   { Tr(L"Terabytes"), L"TB", 1e12 }, { Tr(L"Kibibytes"), L"KiB", 1024 }, { Tr(L"Mebibytes"), L"MiB", 1048576 }, { Tr(L"Gibibytes"), L"GiB", 1073741824 } } },

@@ -1018,7 +1018,7 @@ void Paint() {
     std::wstring airSub = st.airdrop == 2 ? Tr(L"Todos") : st.airdrop == 1 ? Tr(L"Só Meus Dispositivos") : Tr(L"Desativado");
     Row rows[3] = {
         { H_WIFI_BTN, H_WIFI, L"wifi", 0xE701, L"Wi‑Fi", wifiSub, st.radio[0] == 1 },
-        { H_BT_BTN, H_BT, L"proprio.bluetooth", 0xE702, L"Bluetooth", btSub, st.radio[1] == 1 },
+        { H_BT_BTN, H_BT, L"proprio.bluetooth", 0xE702, Tr(L"Bluetooth"), btSub, st.radio[1] == 1 },
         { H_AIRDROP, H_AIRDROP, L"dot.radiowaves.left.and.right", 0xE72D, L"AirDrop", airSub, st.airdrop > 0 },
     };
     for (int i = 0; i < 3; i++) {
@@ -1681,7 +1681,7 @@ void PaintTahoe() {
                 g_hits.push_back({ id, c });
             };
             card(c1, L"circle.lefthalf.filled", 0xE793, Tr(L"Modo Escuro"), dark, H_DARK);
-            card(c2, L"sun.max", 0xE706, L"Night Shift", false, H_NIGHT);
+            card(c2, L"sun.max", 0xE706, Tr(L"Night Shift"), false, H_NIGHT);
             y += 69;
             tail(Tr(L"Ajustes de Tela…"));
             break;
@@ -1707,7 +1707,7 @@ void PaintTahoe() {
             r = D2D1::RectF(g_dragPt.x - hw, g_dragPt.y - hh, g_dragPt.x + hw, g_dragPt.y + hh);
         }
         if (id == L"wifi") capsule(r, H_WIFI_BTN, H_WIFI, sl.c->sym, sl.c->fb, L"Wi‑Fi", wifiSub, st.radio[0] == 1, blue);
-        else if (id == L"bluetooth") capsule(r, H_BT_BTN, H_BT, sl.c->sym, sl.c->fb, L"Bluetooth", btSub, st.radio[1] == 1, blue);
+        else if (id == L"bluetooth") capsule(r, H_BT_BTN, H_BT, sl.c->sym, sl.c->fb, Tr(L"Bluetooth"), btSub, st.radio[1] == 1, blue);
         else if (id == L"airdrop") capsule(r, H_AIRDROP, H_AIRDROP, sl.c->sym, sl.c->fb, L"AirDrop", airSub, st.airdrop > 0, blue);
         else if (id == L"foco") capsule(r, H_FOCUS, H_FOCUS_TEXT, sl.c->sym, sl.c->fb, Tr(L"Foco"), L"", st.focus, D2D1::ColorF(0.37f, 0.36f, 0.90f, 1));
         else if (id == L"tocando") nowPlaying(r);
