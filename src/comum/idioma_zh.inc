@@ -2035,3 +2035,5 @@
 { L"Perth", L"珀斯" },
 { L"Brisbane", L"布里斯班" },
 { L"Social", L"社交" },
+{ L"Fundo de vidro", L"玻璃背景" },
+{ L"Deixa a ilha com transparência em vidro (Liquid Glass ou fosco), como o Dock e os outros módulos.", L"让灵动岛使用和程序坞等模块一致的半透明玻璃效果（Liquid Glass 或磨砂）。" },
