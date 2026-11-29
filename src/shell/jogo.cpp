@@ -40,7 +40,10 @@ const wchar_t* NOT_GAMES[] = { L"chrome.exe", L"msedge.exe", L"firefox.exe", L"o
                                // vidro real até reiniciar (22/11/2026). O jogo que ele abre é pego pelo motor ou pela tela cheia.
                                L"riot client.exe", L"riotclientux.exe", L"riotclientuxrender.exe", L"riotclientservices.exe",
                                L"eadesktop.exe", L"ealauncher.exe", L"upc.exe", L"ubisoftconnect.exe", L"battle.net.exe",
-                               L"galaxyclient.exe", L"rockstarlauncher.exe", L"epicwebhelper.exe", L"hoyoplay.exe" };
+                               L"galaxyclient.exe", L"rockstarlauncher.exe", L"epicwebhelper.exe", L"hoyoplay.exe",
+                               // o Wallpaper Engine fica em steamapps\common, mas é app de papel de parede: com a janela dele na frente
+                               // o modo jogo ligava e o vidro real ficava fosco (liga/desliga a cada poucos segundos)
+                               L"wallpaperui.exe", L"wallpaper32.exe", L"wallpaper64.exe", L"webwallpaper32.exe", L"webwallpaper64.exe" };
 
 std::wstring Lower(std::wstring s) { for (auto& c : s) c = towlower(c); return s; }
 
