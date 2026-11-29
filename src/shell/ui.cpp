@@ -919,20 +919,63 @@ std::wstring ui::PackIcon(const std::wstring& name) {
 
 // Corta a margem transparente e centraliza num quadrado: todos os ícones ocupam o mesmo espaço,
 // como no Mac (cada ícone do Windows vem com uma margem diferente).
+// quando o app só tem ícone pequeno (32/48 px) e se pede 256, o Windows devolve o desenho do modo "Ícones
+// extra grandes" do Explorador: uma moldura de sombra fraca (~5 px, alfa <= ~80) colada na borda, o miolo
+// transparente e o ícone pequeno no centro. A moldura encosta na borda, o corte não tirava nada e o ícone aparecia
+// minúsculo dentro de um quadro (Launchpad, Dock, Spotlight). Reconhece a moldura pelo meio de cada lado (fraca na
+// borda, vazia logo depois) e devolve a largura a pular; 0 = não é a moldura.
+static int MolduraDoWindows(UINT w, UINT h, const std::vector<BYTE>& bgra) {
+    if (w != h || w < 96 || bgra.size() < (size_t)w * h * 4) return 0;
+    int n = (int)w, t = std::max(3, (int)std::lround(n * 6.0 / 256));
+    auto A = [&](int x, int y) { return (int)bgra[((size_t)y * w + x) * 4 + 3]; };
+    for (int lado = 0; lado < 4; lado++) {
+        int maxBorda = 0, maxMiolo = 0;
+        for (int d = 0; d < n / 4; d++) {
+            int x = lado < 2 ? n / 2 : lado == 2 ? d : n - 1 - d;
+            int y = lado == 0 ? d : lado == 1 ? n - 1 - d : n / 2;
+            (d < t ? maxBorda : maxMiolo) = std::max(d < t ? maxBorda : maxMiolo, A(x, y));
+        }
+        if (maxBorda == 0 || maxBorda > 100 || maxMiolo > 8) return 0;
+    }
+    return t + 2;
+}
+
+// Amplia (bilinear, pixels pré-multiplicados) um quadrado pequeno: o estilo do Tahoe (quadrado cinza) e o desenho na
+// tela partem de um bitmap maior e ficam lisos em vez de serrilhados.
+static void Amplia(UINT& s, std::vector<BYTE>& px, UINT alvo) {
+    if (s >= alvo || s < 2) return;
+    std::vector<BYTE> out((size_t)alvo * alvo * 4);
+    float k = (float)s / alvo;
+    for (UINT y = 0; y < alvo; y++) for (UINT x = 0; x < alvo; x++) {
+        float sx = std::clamp((x + 0.5f) * k - 0.5f, 0.f, s - 1.f), sy = std::clamp((y + 0.5f) * k - 0.5f, 0.f, s - 1.f);
+        UINT ix = std::min((UINT)sx, s - 2), iy = std::min((UINT)sy, s - 2);
+        float fx = sx - ix, fy = sy - iy;
+        const BYTE* p00 = &px[((size_t)iy * s + ix) * 4];
+        const BYTE* p01 = p00 + 4; const BYTE* p10 = p00 + (size_t)s * 4; const BYTE* p11 = p10 + 4;
+        BYTE* o = &out[((size_t)y * alvo + x) * 4];
+        for (int c = 0; c < 4; c++)
+            o[c] = (BYTE)std::lround((p00[c] * (1 - fx) + p01[c] * fx) * (1 - fy) + (p10[c] * (1 - fx) + p11[c] * fx) * fy);
+    }
+    px.swap(out);
+    s = alvo;
+}
+
 void ui::TrimToSquare(UINT& w, UINT& h, std::vector<BYTE>& bgra) {
     int x0 = (int)w, y0 = (int)h, x1 = -1, y1 = -1;
-    for (int y = 0; y < (int)h; y++)
-        for (int x = 0; x < (int)w; x++)
+    int m = MolduraDoWindows(w, h, bgra);  // > 0: a moldura do Windows fica de fora
+    for (int y = m; y < (int)h - m; y++)
+        for (int x = m; x < (int)w - m; x++)
             if (bgra[((size_t)y * w + x) * 4 + 3] > 24) { x0 = std::min(x0, x); y0 = std::min(y0, y); x1 = std::max(x1, x); y1 = std::max(y1, y); }
     if (x1 < 0) return;
     int cw = x1 - x0 + 1, ch = y1 - y0 + 1, s = std::max(cw, ch);
-    if (s >= (int)w - 1 && s >= (int)h - 1) return;  // já sem margem
+    if (!m && s >= (int)w - 1 && s >= (int)h - 1) return;  // já sem margem
     std::vector<BYTE> out((size_t)s * s * 4, 0);
     int ox = (s - cw) / 2, oy = (s - ch) / 2;
     for (int y = 0; y < ch; y++)
         memcpy(&out[((size_t)(y + oy) * s + ox) * 4], &bgra[((size_t)(y + y0) * w + x0) * 4], (size_t)cw * 4);
     bgra.swap(out);
     w = h = (UINT)s;
+    if (m) { Amplia(w, bgra, 4 * w); h = w; }  // o ícone pequeno de dentro da moldura (32/48 px): 4x
 }
 
 // Pasta azul (as mesmas cores medidas do Arquivos), com símbolo opcional.
