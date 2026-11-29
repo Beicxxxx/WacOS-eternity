@@ -2164,3 +2164,11 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - #208: Finder: arquivos soltos sobre um .exe/.bat/.cmd/.lnk/.ps1/... abrem nele (alvo de soltar do Windows).
   Compilado (build.cmd). Não testado ao vivo.
   DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.
+
+[2026-11-29 22:40] Build-60, porte para o Rust (commit 6f119d3 em claude/rust-port-teste-23da8b)
+  - As mesmas correções (#300 #297 #283 #276 #281 #292 #302 #208) e os PRs #285 #289 #290 #291 #293 #294 #277.
+  - Junto, o porte que faltava do PR #270 (cor dos nomes sobre papel de parede animado, ícones do Explorador
+    escondidos atrás da mesa transparente), já com a medida fora da thread da interface (#285).
+  - Dicionários do src/comum do worktree sincronizados com o main (com o vietnamita; build.rs lê "vi").
+  Compilado (cargo build --release --workspace). Não testado ao vivo. Nada enviado ao GitHub.
+  DESFAZER: git revert 6f119d3 no worktree e compilar de novo.
