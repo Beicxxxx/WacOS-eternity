@@ -1043,7 +1043,9 @@ void DefaultWidgets() {
     g_widgetKind.clear();
     if (CentralOn(0)) {
         g_widgets.push_back({ WIDGET_S, WIDGET_S, [](ID2D1DeviceContext* dc, float w, float h, bool d) { (liquid::Leopard() ? PaintCalendarLeo : PaintCalendar)(dc, w, h, d); },
-                              [] { shell::Abrir(L"open", L"outlookcal:", nullptr, nullptr, SW_SHOWNORMAL); } });
+                              [] { std::wstring app = shell::dir + L"\\" EXE_CALENDAR;  // o Calendário do WacOS, não o Outlook
+                                    if (GetFileAttributesW(app.c_str()) != INVALID_FILE_ATTRIBUTES) shell::Abrir(L"open", app.c_str(), nullptr, shell::dir.c_str(), SW_SHOWNORMAL);
+                                    else shell::Abrir(L"open", L"outlookcal:", nullptr, nullptr, SW_SHOWNORMAL); } });
         g_widgetKind.push_back(0);
     }
     if (CentralOn(1)) {

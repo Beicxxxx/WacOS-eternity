@@ -928,7 +928,11 @@ void Click(Widget& wd) {
         target = url.c_str(); break;
     }
     case K_CLOCK: case K_WORLD: target = L"ms-clock:"; break;
-    case K_CALENDAR: target = L"outlookcal:"; break;
+    case K_CALENDAR: {  // o app Calendário do WacOS (o "outlookcal:" dá erro sem o Outlook)
+        std::wstring app = shell::dir + L"\\" EXE_CALENDAR;
+        if (GetFileAttributesW(app.c_str()) != INVALID_FILE_ATTRIBUTES) { shell::Abrir(L"open", app.c_str(), nullptr, shell::dir.c_str(), SW_SHOWNORMAL); return; }
+        target = L"outlookcal:"; break;
+    }
     }
     if (target) shell::Abrir(L"open", target, nullptr, nullptr, SW_SHOWNORMAL);
 }
