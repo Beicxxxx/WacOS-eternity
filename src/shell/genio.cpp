@@ -56,7 +56,7 @@ void RealBack() {
     if (g_a.realBack || !IsWindow(g_a.target)) return;
     g_a.realBack = true;
     shell::Restaurar(g_a.target);
-    shell::LiberaFrente(); SetForegroundWindow(g_a.target);
+    shell::TrazPraFrente(g_a.target);
     // Issues #142 e #143: o app só refazia o quadro (cantos arredondados, botões do semáforo, barra de rolagem do Chromium) depois
     // que a camada saía, e isso aparecia como um estalo. Força o quadro e o conteúdo a se refazerem já, ainda escondidos.
     // (de outro processo: sem esperar a resposta, senão um app travado travava o Shell junto; ele refaz no tempo dele,

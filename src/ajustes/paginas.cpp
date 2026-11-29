@@ -1730,6 +1730,11 @@ Page CentralControle() {
                         [] { auto v = Setting(L"relogio_formato", L"auto"); return v == L"24" ? 1 : v == L"12" ? 2 : 0; },
                         [](int i) { SetSetting(L"relogio_formato", i == 1 ? L"24" : i == 2 ? L"12" : L"auto"); });
     formato.icon = 0xE916; formato.iconColor = C_GRAY;
+    // issues #247 e #264: Celsius ou Fahrenheit (widgets, app Tempo); Automático segue a região do Windows
+    Row temp = Popup(L"Temperatura", { L"Automático", L"Celsius (°C)", L"Fahrenheit (°F)" },
+                     [] { auto v = Setting(L"temperatura", L"auto"); return v == L"c" ? 1 : v == L"f" ? 2 : 0; },
+                     [](int i) { SetSetting(L"temperatura", i == 1 ? L"c" : i == 2 ? L"f" : L"auto"); });
+    temp.icon = 0xE9CA; temp.iconColor = C_GRAY;
     // issue #38: os segundos no relógio da barra
     Row segundos = Toggle(L"Mostrar os segundos", [] { return Setting(L"relogio_segundos", L"0") == L"1"; },
                           [](bool v) { SetSetting(L"relogio_segundos", v ? L"1" : L"0"); });
@@ -1774,7 +1779,7 @@ Page CentralControle() {
                      [] { return Setting(L"logo_barra", L"apple") == L"windows" ? 1 : 0; },
                      [](int i) { SetSetting(L"logo_barra", i == 1 ? L"windows" : L"apple"); });
     logo.icon = 0xE782; logo.iconColor = C_GRAY;
-    p.groups.push_back(G({ clock, formato, segundos, desligar, ocultar, telaCheia, altura, logo, baixo, todos, priv }));
+    p.groups.push_back(G({ clock, formato, segundos, temp, desligar, ocultar, telaCheia, altura, logo, baixo, todos, priv }));
     return p;
 }
 

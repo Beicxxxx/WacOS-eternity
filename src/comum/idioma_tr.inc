@@ -1695,6 +1695,8 @@
 { L"Roda no próprio PC: as perguntas não saem dele. Abra o app antes de perguntar.", L"Bu bilgisayarda çalışır: sorularınız dışarı çıkmaz. Sormadan önce uygulamayı açın." },
 { L"Mostrar os segundos", L"Saniyeleri göster" },
 { L"Pergunte à Siri…", L"Siri'ye sorun…" },
+{ L"Celsius (°C)", L"Santigrat (°C)" },
+{ L"Fahrenheit (°F)", L"Fahrenhayt (°F)" },
 { L"Formato da hora", L"Saat biçimi" },
 { L"24 horas", L"24 saat" },
 { L"12 horas (AM/PM)", L"12 saat (ÖÖ/ÖS)" },

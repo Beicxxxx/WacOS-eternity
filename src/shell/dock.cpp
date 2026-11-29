@@ -1732,7 +1732,7 @@ void LeftClick(int i) {
         RECT from = ToScreenRect({ it.cx - s / 2, top, it.cx + s / 2, top + s });
         if (genio::Restore(h, from)) { apps::Refresh(); BuildItems(); Paint(); return; }
         shell::Restaurar(h);
-        shell::LiberaFrente(); SetForegroundWindow(h);
+        shell::TrazPraFrente(h);
         apps::Refresh(); BuildItems(); Paint();
         return;
     }

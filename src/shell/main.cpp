@@ -446,20 +446,20 @@ static std::wstring SettingsPath() {
 // várias mudanças seguidas viram uma gravação só. Quem relê o arquivo (LoadSettings) e a saída do Shell esperam a fila.
 static std::mutex g_ajMx;
 static std::condition_variable g_ajCv;
-static std::map<std::wstring, std::wstring> g_ajMapa;  // os ajustes inteiros a gravar (os mais novos)
+// só as chaves mudadas (issue #258): a gravação relê o arquivo e aplica as mudanças por cima. Gravar o mapa inteiro da
+// memória apagava as linhas postas no arquivo depois de o Shell ler (à mão, por outro app ou por uma versão mais nova)
+static std::map<std::wstring, std::wstring> g_ajMapa;
 static bool g_ajTem = false, g_ajOcupado = false;
 static void EsperaAjustes() {
     std::unique_lock<std::mutex> l(g_ajMx);
     g_ajCv.wait_for(l, std::chrono::seconds(3), [] { return !g_ajTem && !g_ajOcupado; });
 }
 void shell::SetSetting(const wchar_t* key, const std::wstring& value) {
-    std::map<std::wstring, std::wstring> copia;
     AcquireSRWLockExclusive(&g_settingsLock);
     g_settings[key] = value;
-    copia = g_settings;
     ReleaseSRWLockExclusive(&g_settingsLock);
     // na thread de gravação, atômico (.tmp + troca): quem lê no meio não vê o arquivo vazio
-    { std::lock_guard<std::mutex> l(g_ajMx); g_ajMapa = std::move(copia); g_ajTem = true; }
+    { std::lock_guard<std::mutex> l(g_ajMx); g_ajMapa[key] = value; g_ajTem = true; }
     static std::once_flag umaVez;
     std::call_once(umaVez, [] {
         std::thread([] {
@@ -470,7 +470,10 @@ void shell::SetSetting(const wchar_t* key, const std::wstring& value) {
                     g_ajCv.wait(l, [] { return g_ajTem; });
                     m.swap(g_ajMapa); g_ajTem = false; g_ajOcupado = true;
                 }
-                ajarq::Gravar(SettingsPath(), m);
+                std::map<std::wstring, std::wstring> tudo;
+                if (!ajarq::Ler(SettingsPath(), tudo)) { AcquireSRWLockShared(&g_settingsLock); tudo = g_settings; ReleaseSRWLockShared(&g_settingsLock); }
+                for (auto& kv : m) tudo[kv.first] = kv.second;
+                ajarq::Gravar(SettingsPath(), tudo);
                 { std::lock_guard<std::mutex> l(g_ajMx); g_ajOcupado = false; }
                 g_ajCv.notify_all();
             }
@@ -1387,6 +1390,7 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         bloqueio::Lock();  // o bloqueio do Windows (a tela do WacOS saiu)
         return 0;
     case WM_APP_MONITOR:
+        apps::EsperaAbrir();  // a tecla foi engolida pelo gancho: o app aberto não ganhava a frente (issue #268)
         if (w == 1) shell::OpenForceQuit(false); else shell::OpenMonitor();
         return 0;
     case WM_APP_SWITCH: seletor::Step((int)(INT_PTR)w); return 0;

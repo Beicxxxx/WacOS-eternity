@@ -1215,7 +1215,10 @@ void DrawSidebar(aj::Ctx& c, const Pal& pal, float H) {
         if (sel) { c.br->SetColor(pal.sideSel); c.dc->FillRoundedRectangle(D2D1::RoundedRect(rr, selR, selR), c.br); }
 
         g_tileBare = true;
-        aj::Tile(c, D2D1::RectF(14, y + 4, 34, y + 24), it.glyph, it.color, SymbolFor(it.name));
+        {   // centrado na linha (28 no Sequoia, 32 no Tahoe: o ícone ficava 2 px acima do nome, issue #259)
+            float ty = y + (SIDE_ROW - 20) / 2;
+            aj::Tile(c, D2D1::RectF(14, ty, 34, ty + 20), it.glyph, it.color, SymbolFor(it.name));
+        }
         g_tileBare = false;
         aj::Text(c, it.name, D2D1::RectF(42, y, SIDE_W - 14, y + SIDE_ROW), g_tfSide, sel ? pal.sideSelText : pal.text);
         g_hits.push_back({ H_SIDE, rr, i });

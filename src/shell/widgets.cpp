@@ -6,6 +6,7 @@
 // O tempo vem do Open-Meteo (sem chave), a cada 15 min, para a cidade em ajustes.txt (padrão: a do fuso do Windows, comum/cidade_padrao.h);
 // a última resposta fica em %APPDATA%\Shell\tempo.json para aparecer já ao ligar.
 #include "shell.h"
+#include "../comum/temperatura.h"
 #include "../comum/fonte_cjk.h" // a reserva para coreano, japonês e chinês
 #include "../comum/cidade_padrao.h"
 #include "../menu/context_menu.h"
@@ -67,6 +68,10 @@ std::wstring City() { static cidade::Padrao def; return shell::Setting(L"tempoCi
 
 // Para a Siri (issue #38: ela não sabia nada do PC): a condição do código WMO do Open-Meteo, em inglês (o modelo responde
 // no idioma da pergunta)
+// a temperatura na unidade escolhida (Ajustes > Barra de menus > Temperatura; issues #247 e #264)
+static bool UnidadeF() { return temperatura::Fahrenheit(shell::Setting(L"temperatura", L"auto")); }
+static float TF(float c) { return temperatura::Mostra(c, UnidadeF()); }
+
 std::wstring widgets::ResumoTempo() {
     Weather w;
     { std::lock_guard<std::mutex> lk(g_mx); w = g_wx; }
@@ -76,7 +81,8 @@ std::wstring widgets::ResumoTempo() {
                         : c <= 57 ? L"drizzle" : c <= 67 ? L"rain" : c <= 77 ? L"snow" : c <= 82 ? L"rain showers"
                         : c <= 86 ? L"snow showers" : L"thunderstorm";
     wchar_t b[300];
-    swprintf_s(b, L"Weather now in %ls: %.0f°C, %ls; today's high %.0f°C, low %.0f°C.", City().c_str(), w.temp, cond, w.hi, w.lo);
+    const wchar_t* u = UnidadeF() ? L"°F" : L"°C";
+    swprintf_s(b, L"Weather now in %ls: %.0f%ls, %ls; today's high %.0f%ls, low %.0f%ls.", City().c_str(), TF(w.temp), u, cond, TF(w.hi), u, TF(w.lo), u);
     return b;
 }
 
@@ -501,12 +507,12 @@ void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, flo
         dc->PushAxisAlignedClip(D2D1::RectF(0, 0, w - 12, h), D2D1_ANTIALIAS_MODE_ALIASED);
         Txt(dc, br, city, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(16, 12, 400, 30), WHITE);
         dc->PopAxisAlignedClip();
-        if (wx.ok) swprintf_s(b, L"%ld°", lround(wx.temp)); else wcscpy_s(b, L"--°");
+        if (wx.ok) swprintf_s(b, L"%ld°", lround(TF(wx.temp))); else wcscpy_s(b, L"--°");
         Txt(dc, br, b, 40, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(13, 30, w, 80), WHITE, true);
         if (!wx.ok) return;
         DrawIcon(dc, br, IconOf(wx.code, wx.day), 27, 104, 18, dark);
         Txt(dc, br, ConditionOf(wx.code, wx.day), 12, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(16, 118, w - 10, 136), WHITE);
-        swprintf_s(b, Tr(L"Máx.: %ld° Mín.: %ld°"), lround(wx.hi), lround(wx.lo));
+        swprintf_s(b, Tr(L"Máx.: %ld° Mín.: %ld°"), lround(TF(wx.hi)), lround(TF(wx.lo)));
         Txt(dc, br, b, 12, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(16, 136, w - 10, 154), WHITE);
         return;
     }
@@ -524,7 +530,7 @@ void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, flo
         }
         if (f) f->Release();
     }
-    if (wx.ok) swprintf_s(b, L"%ld°", lround(wx.temp)); else wcscpy_s(b, L"--°");
+    if (wx.ok) swprintf_s(b, L"%ld°", lround(TF(wx.temp))); else wcscpy_s(b, L"--°");
     Txt(dc, br, b, 44, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(14, 32, 200, 86), WHITE, true);
     if (!wx.ok) {
         Txt(dc, br, Tr(L"Buscando o tempo…"), 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(0, 110, w, 140), C(1, 1, 1, 0.7f));
@@ -532,7 +538,7 @@ void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, flo
     }
     DrawIcon(dc, br, IconOf(wx.code, wx.day), w - 26, 24, 22, dark);
     Txt(dc, br, ConditionOf(wx.code, wx.day), 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, D2D1::RectF(120, 38, w - 17, 56), WHITE);
-    swprintf_s(b, Tr(L"Máx.: %ld° Mín.: %ld°"), lround(wx.hi), lround(wx.lo));
+    swprintf_s(b, Tr(L"Máx.: %ld° Mín.: %ld°"), lround(TF(wx.hi)), lround(TF(wx.lo)));
     Txt(dc, br, b, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, D2D1::RectF(120, 57, w - 17, 75), WHITE);
     // próximas horas: 6 no médio, 18 (três fileiras) no grande
     double now = (double)time(nullptr);
@@ -549,7 +555,7 @@ void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, flo
             swprintf_s(b, L"%dh", LocalMinuteOfDay(hr.t, wx.utcOffset) / 60);
             Txt(dc, br, b, 11, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - 30, 92 + dy, cx + 30, 108 + dy), C(1, 1, 1, 0.75f));
             DrawIcon(dc, br, IconOf(hr.code, hr.day), cx, 125 + dy, 21, dark);
-            swprintf_s(b, L"%ld°", lround(hr.temp));
+            swprintf_s(b, L"%ld°", lround(TF(hr.temp)));
             Txt(dc, br, b, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - 30, 144 + dy, cx + 30, 162 + dy), WHITE);
         }
     }

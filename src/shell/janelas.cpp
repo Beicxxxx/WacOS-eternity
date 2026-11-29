@@ -148,9 +148,23 @@ void LoadExtra() {
 }
 
 // Um app está em tela cheia exclusiva (Direct3D) ou em modo apresentação/jogo: nenhum gancho novo agora.
+// QUNS_BUSY vem também quando a janela da frente é a NOSSA mesa ou outra janela do Shell que cobre a tela (o Windows
+// acha que é um app em tela cheia): aí o gancho nunca entrava nos apps abertos a partir da mesa (issue #248). Janela do
+// próprio Shell na frente não conta. Quando bloqueia, o log diz (uma vez por minuto) o estado e quem está na frente.
 bool TelaCheiaExclusiva() {
     QUERY_USER_NOTIFICATION_STATE q{};
-    return SUCCEEDED(SHQueryUserNotificationState(&q)) && (q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_BUSY || q == QUNS_PRESENTATION_MODE);
+    if (FAILED(SHQueryUserNotificationState(&q)) || !(q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_BUSY || q == QUNS_PRESENTATION_MODE)) return false;
+    HWND fg = GetForegroundWindow();
+    DWORD fpid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &fpid);
+    if (q == QUNS_BUSY && (!fg || fpid == GetCurrentProcessId())) return false;
+    static ULONGLONG ultimo = 0;
+    if (GetTickCount64() - ultimo > 60000) {
+        ultimo = GetTickCount64();
+        wchar_t cls[64] = {}; if (fg) GetClassNameW(fg, cls, 64);
+        Log(L"janelas: nada novo agora: tela cheia/apresentação (estado %d, frente: %ls, processo %lu)", (int)q, cls, fpid);
+    }
+    return true;
 }
 
 bool CobreMonitor(HWND h) {

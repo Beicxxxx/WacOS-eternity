@@ -1087,6 +1087,7 @@ static void LaunchNow(App a, const std::wstring& args);
 void apps::Launch(App& a, const std::wstring& args) {
     a.launchedAt = a.abertoEm = GetTickCount();
     AllowSetForegroundWindow(ASFW_ANY);  // o app aberto pela thread vem para a frente
+    EsperaAbrir();
     std::thread([c = a, args] {
         HRESULT ci = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         LaunchNow(c, args);
@@ -1129,6 +1130,42 @@ static void ForceForeground(HWND h) {
     // o clique foi para o nosso processo, então costuma funcionar; senão, o truque do Alt
     shell::LiberaFrente();
     SetForegroundWindow(h);
+}
+
+// apps::EsperaAbrir (issues #268 e #254)
+static ULONGLONG g_abrindo;        // quando um app foi aberto (0 = nada esperando)
+static HWND g_abriu;               // a janela que apareceu
+static ULONGLONG g_abriuEm;
+static HWINEVENTHOOK g_abrindoEv;
+static void CALLBACK VigiaAbriu(HWND, UINT, UINT_PTR id, DWORD) {
+    HWND h = g_abriu;
+    bool clicou = GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0;
+    if (!h || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || clicou || GetTickCount64() - g_abriuEm > 1500) { KillTimer(nullptr, id); g_abriu = nullptr; return; }
+    HWND fg = GetForegroundWindow();
+    DWORD pa = 0, pf = 0;
+    GetWindowThreadProcessId(h, &pa);
+    if (fg) GetWindowThreadProcessId(fg, &pf);
+    if (fg == h || pf == pa) return;  // na frente (ou outra janela dele, como a principal depois da de abertura)
+    if (fg && shell::Nossa(fg) && GetAncestor(fg, GA_ROOT) == fg && IsWindowVisible(fg)) {
+        wchar_t c[64] = {}; GetClassNameW(fg, c, 64);
+        if (wcsncmp(c, L"ShellSpotlight", 14)) return;  // um painel nosso aberto depois (menu, Launchpad): fica
+    }
+    wchar_t c[64] = {}; if (fg) GetClassNameW(fg, c, 64);
+    Log(L"apps: o app aberto foi para trás (frente: %ls); trazendo de volta", c);
+    KillTimer(nullptr, id); g_abriu = nullptr;
+    shell::TrazPraFrente(h);
+}
+static void CALLBACK AbriuJanela(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD) {
+    if (obj != OBJID_WINDOW || !h || !g_abrindo) return;
+    if (GetTickCount64() - g_abrindo > 8000) { g_abrindo = 0; return; }
+    if (GetAncestor(h, GA_ROOT) != h || shell::Nossa(h) || !IsTaskbarWindow(h)) return;
+    g_abrindo = 0;
+    g_abriu = h; g_abriuEm = GetTickCount64();
+    SetTimer(nullptr, 0, 100, VigiaAbriu);
+}
+void apps::EsperaAbrir() {
+    g_abrindo = GetTickCount64();
+    if (!g_abrindoEv) g_abrindoEv = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, AbriuJanela, 0, 0, WINEVENT_OUTOFCONTEXT | shell::SemProprio());
 }
 
 // Ocultar: por baixo é minimizar (o Windows não deixa esconder janela de outro programa com segurança),

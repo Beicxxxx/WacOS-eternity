@@ -469,7 +469,7 @@ void TrocaPalco(std::vector<std::wstring> prox, HWND foco, bool ativar) {
     Traz(entram);
     for (HWND h : saem) if (h != foco) Estaciona(h);
     Troca(prox);
-    if (ativar && foco) { shell::LiberaFrente(); SetForegroundWindow(foco); }
+    if (ativar && foco) shell::TrazPraFrente(foco);
     std::wstring nomes; for (auto& a : prox) { App* ap = nullptr; for (auto& j : g_jan) if (j.app == a) { ap = apps::OfWindow(j.h); break; } nomes += (nomes.empty() ? L"" : L", ") + (ap ? ap->name : a); }
     Log(L"organizador: no palco %ls (%zu saem, %zu entram, %zu estacionadas)", nomes.c_str(), saem.size(), entram.size(), g_vagas.size());
     g_ocupado = false;
@@ -532,7 +532,7 @@ void AssentaFrente() {  // settleForeground
     // fechou uma janela do palco e o Windows passou a frente para outro app: o palco fica com a outra janela dele
     if (g_fechou.on && Agora() - g_fechou.em < FECHOU_MS) {
         for (auto& o : g_jan)
-            if (o.h != g_fechou.h && !Estacionada(o.h) && NoPalco(o.app)) { g_fechou.on = false; shell::LiberaFrente(); SetForegroundWindow(o.h); return; }
+            if (o.h != g_fechou.h && !Estacionada(o.h) && NoPalco(o.app)) { g_fechou.on = false; shell::TrazPraFrente(o.h); return; }
     }
     g_fechou.on = false;
     TrocaPalco(GrupoCompleto(j->app), j->h, false);

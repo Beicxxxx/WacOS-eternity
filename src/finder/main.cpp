@@ -6866,6 +6866,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 Invalidate();
                 return 0;
             }
+            // issue #266: a roda sobre a coluna da pasta aberta (à direita da ativa) rolava a coluna de antes. Como no Mac
+            // (rola a coluna embaixo do ponteiro): a pasta aberta vira a coluna ativa e é ela que rola
+            int s = SingleSelected();
+            float rx = ActiveColX() + ColLay::COL_W;
+            if (s >= 0 && g_items[s].dir && x >= rx && x < rx + ColLay::COL_W && !ChildItems(g_items[s].path).empty()) ColumnEnter(s, false);
         }
         bool notched = std::abs(delta) >= WHEEL_DELTA && std::abs(delta) % WHEEL_DELTA == 0;
         ScrollBy(-delta / (float)WHEEL_DELTA * 90.f, notched);  // touchpad: segue o dedo sem animação

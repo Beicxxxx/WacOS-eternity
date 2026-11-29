@@ -172,6 +172,10 @@ App* FindById(const std::wstring& id);
 App* OfWindow(HWND h);
 void EnsureIcon(App& a, int px);
 void Launch(App& a, const std::wstring& args = L"");
+// Issues #268 e #254: o app aberto pelo Spotlight/atalho aparecia na frente por um instante e voltava para trás (o Windows
+// devolvia a frente ao app de antes quando o Spotlight sumia, ou o app nem ganhava a frente quando abria por outro
+// processo). Chamado ao abrir: a primeira janela de app que aparecer nos próximos 8 s fica na frente por 1,5 s.
+void EsperaAbrir();
 // Apps Chromium/Electron: abre com a opção que mantém a miniatura viva no Mission Control.
 // false se o alvo não for um deles (quem chamou abre do jeito normal).
 bool LaunchNoOcclusion(const std::wstring& target, const std::wstring& args = L"", const std::wstring& exeHint = L"");
@@ -695,6 +699,14 @@ void DevolveAlheias(const std::vector<HWND>& v);
 inline void LiberaFrente() {
     const ULONG_PTR M = 0x53484C4C;
     keybd_event(VK_MENU, 0, 0, M); keybd_event(0xE8, 0, 0, M); keybd_event(0xE8, 0, KEYEVENTF_KEYUP, M); keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, M);
+}
+// Traz h para a frente; o truque do Alt só se o Windows recusar. Issue #250: as teclas falsas chegavam ao app que
+// acabava de ganhar o foco (o Noctty escrevia um "@" a cada vez que voltava pelo Dock). O clique foi no nosso processo,
+// então quase sempre o SetForegroundWindow já basta.
+inline void TrazPraFrente(HWND h) {
+    if (SetForegroundWindow(h) && GetForegroundWindow() == h) return;
+    LiberaFrente();
+    SetForegroundWindow(h);
 }
 int RodarNativo(HINSTANCE dll, const std::wstring& dirBin, const std::wstring& logPath);
 // abre o Finder com estes argumentos: no nativo, no Finder de dentro do explorer (MacFinder.dll); senão o WacOSFinder.exe

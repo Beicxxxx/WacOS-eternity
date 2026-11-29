@@ -2123,3 +2123,26 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
     janelas Mozilla* ganham 1 px de movimento e voltam (macjanela.cpp Attach; mj5.rs attach).
   Compilado (build.cmd shell, build.cmd janelas; build-rust.ps1 -Zip). Não instalado, não testado ao vivo.
   DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.
+[2026-11-29 09:30] Issues e PRs de 29/11 (C++ e Rust):
+  - PRs mesclados no main: #262 (widget do calendário abre o Calendário do WacOS, Wallpaper Engine fora do Modo Jogo,
+    clique no aviso do Thunderbird/Firefox abre o app, ícones só pequenos ampliados, cantos dos ícones quadrados no Dock),
+    #263 (faixa dos botões no Chromium só onde desenha; sem piscar os botões do Windows), #270 (papel de parede animado:
+    ícones do Explorador escondidos, nomes claros/escuros), #271 (números do Monitor de Atividade no formato do idioma),
+    #272 (textos e nomes dos apps traduzidos). No Rust: #262, #263, #271 e a lista de nomes do #272; dicionários
+    sincronizados. #270, #203, #194, #196 e #227 ainda só no C++.
+  - #248: o gancho das barras não entrava se a NOSSA mesa (ou outra janela do Shell em tela cheia) estivesse na frente
+    (QUNS_BUSY). Janela do próprio Shell na frente não conta mais; quando bloqueia, o log diz o estado e quem está na frente.
+  - #250: o truque do Alt (keybd_event Alt+vkE8) só quando o SetForegroundWindow falha (TrazPraFrente / traz_pra_frente):
+    as teclas falsas chegavam ao Noctty como "@".
+  - #268/#254: app aberto pelo Spotlight ou pelo Ctrl+Shift+Esc voltava para trás. apps::EsperaAbrir: a primeira janela de
+    app que aparece nos 8 s seguintes fica na frente por 1,5 s (para se o usuário clicar).
+  - #258: o ajustes.txt grava só as chaves mudadas por cima do arquivo relido (Shell C++ e Rust): linhas à mão, de
+    outro app ou da outra edição não somem mais.
+  - #259: ícone da barra lateral dos Ajustes centrado na linha (Tahoe: 32 px).
+  - #257: nos idiomas ko/ja/zh, altura e linha de base uniformes pela fonte do formato (cjk::Format / cjk::format).
+  - #269: o volume (Central de Controle e menu de som) gravado numa thread, só o último valor, com a marca do Shell.
+  - #266: Finder em colunas: a roda sobre a coluna da pasta aberta ativa essa coluna e rola ela.
+  - #247/#264: temperatura=auto|c|f (Ajustes > Barra de menus > Temperatura). Automático segue a região do Windows.
+    Widgets e app Tempo convertem na hora de mostrar (comum/temperatura.h, comum/src/temperatura.rs).
+  Compilado (build.cmd, build.cmd janelas, cargo check). Não testado ao vivo.
+  DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.

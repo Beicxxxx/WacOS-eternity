@@ -15,7 +15,9 @@
 #include <audiopolicy.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <thread>
 #include "../comum/idioma.h"
 
 namespace {
@@ -67,6 +69,9 @@ IAudioEndpointVolume* Endpoint() {
     return v;
 }
 
+std::atomic<float> g_volWant{ -1 };  // SetVolume: o valor esperando a thread
+std::atomic<bool> g_volBusy{ false };
+float g_volUltimo;                    // o último valor pedido (a leitura não volta atrás enquanto a thread grava)
 // volume, mudo e nome da saída padrão; com `outs`, a lista das saídas ativas
 void Read(bool outs) {
     g_au.ok = false;
@@ -82,6 +87,7 @@ void Read(bool outs) {
         if (SUCCEEDED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void**)&v))) {
             BOOL m = FALSE; v->GetMasterVolumeLevelScalar(&g_au.vol); v->GetMute(&m);
             g_au.mute = m != FALSE; g_au.ok = true;
+            if (g_volBusy) { g_au.vol = g_volUltimo; g_au.mute = g_volUltimo <= 0.001f; }
             v->Release();
         }
         d->Release();
@@ -215,13 +221,26 @@ void RegistraVolume() {
     g_volRegAt = GetTickCount();
 }
 
-void SetVolume(float v) {
-    v = std::clamp(v, 0.f, 1.f);
-    if (IAudioEndpointVolume* e = Endpoint()) {
+// numa thread, só o último valor (issue #269: arrastar o controle abria a saída de som de novo na thread da interface a
+// cada movimento do mouse, e o serviço de áudio às vezes demora)
+void VolWorker() {
+    HRESULT ci = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IAudioEndpointVolume* e = Endpoint();
+    float v;
+    while ((v = g_volWant.exchange(-1)) >= 0) {
+        if (!e) break;
         e->SetMasterVolumeLevelScalar(v, &CTX_SHELL);
         e->SetMute(v <= 0.001f, &CTX_SHELL);  // no zero, mudo (o ícone vira o alto-falante cortado, como no Mac)
-        e->Release();
     }
+    if (e) e->Release();
+    if (SUCCEEDED(ci)) CoUninitialize();
+    g_volBusy = false;
+    if (g_volWant.load() >= 0 && !g_volBusy.exchange(true)) std::thread(VolWorker).detach();
+}
+void SetVolume(float v) {
+    v = std::clamp(v, 0.f, 1.f);
+    g_volWant = v; g_volUltimo = v;
+    if (!g_volBusy.exchange(true)) std::thread(VolWorker).detach();
     g_au.vol = v; g_au.mute = v <= 0.001f;
     menubar::SoundChanged(false);
 }

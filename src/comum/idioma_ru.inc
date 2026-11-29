@@ -1695,6 +1695,8 @@
 { L"Roda no próprio PC: as perguntas não saem dele. Abra o app antes de perguntar.", L"Работает на этом ПК: вопросы не покидают его. Откройте приложение перед вопросом." },
 { L"Mostrar os segundos", L"Показывать секунды" },
 { L"Pergunte à Siri…", L"Спросите Siri…" },
+{ L"Celsius (°C)", L"Цельсий (°C)" },
+{ L"Fahrenheit (°F)", L"Фаренгейт (°F)" },
 { L"Formato da hora", L"Формат времени" },
 { L"24 horas", L"24 часа" },
 { L"12 horas (AM/PM)", L"12 часов (AM/PM)" },

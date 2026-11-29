@@ -760,8 +760,7 @@ void Finish() {
     g_xFor = nullptr; g_xHot = false;
     if (g_cd && g_cwins) { g_cwins->RemoveAllVisuals(); g_wallFx->SetOpacity(1.f); g_barFx->SetOpacity(1.f); g_cd->Commit(); }
     if (g_pick) {
-        shell::LiberaFrente();  // permite trazer a janela para a frente
-        SetForegroundWindow(g_pick);
+        shell::TrazPraFrente(g_pick);
         g_pick = nullptr;
     }
     if (g_wall) { g_wall->Release(); g_wall = nullptr; }

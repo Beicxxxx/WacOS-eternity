@@ -2182,12 +2182,30 @@ void Close() {
     ui::FrameClock(g_wnd, WM_CC_FRAME, true);
 }
 
-void SetVolume(float v) {
-    if (IAudioEndpointVolume* e = Endpoint()) {
-        e->SetMasterVolumeLevelScalar(std::clamp(v, 0.f, 1.f), nullptr);
-        e->SetMute(v <= 0.001f, nullptr);
-        e->Release();
+// Issue #269: arrastar o volume travava e às vezes parava o WacOS por segundos. Cada movimento do mouse abria a saída
+// de som de novo na thread da interface (o serviço de áudio pode demorar) e, sem a marca do Shell, o aviso de "volume
+// mudado fora" (som.cpp) relia tudo de novo a cada passo. Agora vai numa thread, só o último valor, com a marca do Shell.
+const GUID CTX_SHELL_VOL = { 0x5f3c7a21, 0x9b4e, 0x4d6a, { 0x8e, 0x12, 0x6c, 0x0b, 0x77, 0x3a, 0x51, 0xd4 } };  // o mesmo de som.cpp
+std::atomic<float> g_volWant{ -1 };
+std::atomic<bool> g_volBusy{ false };
+void VolWorker() {
+    HRESULT ci = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IAudioEndpointVolume* e = Endpoint();
+    float v;
+    while ((v = g_volWant.exchange(-1)) >= 0) {
+        if (!e) break;
+        e->SetMasterVolumeLevelScalar(v, &CTX_SHELL_VOL);
+        e->SetMute(v <= 0.001f, &CTX_SHELL_VOL);
     }
+    if (e) e->Release();
+    if (SUCCEEDED(ci)) CoUninitialize();
+    g_volBusy = false;
+    if (g_volWant.load() >= 0 && !g_volBusy.exchange(true)) std::thread(VolWorker).detach();  // chegou um valor no fim
+}
+void SetVolume(float v) {
+    v = std::clamp(v, 0.f, 1.f);
+    g_volWant = v;
+    if (!g_volBusy.exchange(true)) std::thread(VolWorker).detach();
     std::lock_guard<std::mutex> l(g_mx);
     g_st.volume = v; g_st.mute = v <= 0.001f;
 }
