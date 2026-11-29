@@ -1814,3 +1814,4 @@
 { L"sem chave", L"no key" },
 { L"sem conexão", L"no connection" },
 { L"Espaço", L"Space" },
+{ L"Letra da Unidade", L"Drive Letter" },
