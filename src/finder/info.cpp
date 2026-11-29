@@ -219,16 +219,15 @@ ID2D1Bitmap* ToBitmap(ID2D1RenderTarget* rt, const std::vector<BYTE>& px, UINT w
 // ---- permissões (DACL)
 
 std::wstring SidName(PSID sid) {
+    // os grupos do sistema pelo SID (o nome que o Windows devolve muda com o idioma dele: "Users", "Usuários",
+    // "Benutzer"...), no idioma do WacOS; antes saíam sempre em português
+    if (IsWellKnownSid(sid, WinWorldSid)) return Tr(L"todos");
+    if (IsWellKnownSid(sid, WinBuiltinUsersSid)) return Tr(L"usuários");
+    if (IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) return Tr(L"administradores");
+    if (IsWellKnownSid(sid, WinLocalSystemSid)) return Tr(L"sistema");
+    if (IsWellKnownSid(sid, WinAuthenticatedUserSid)) return Tr(L"usuários autenticados");
     wchar_t name[256], dom[256]; DWORD nn = 256, dn = 256; SID_NAME_USE use;
-    if (LookupAccountSidW(nullptr, sid, name, &nn, dom, &dn, &use)) {
-        std::wstring n = name;
-        if (n == L"Everyone" || n == L"Todos") return L"todos";
-        if (n == L"Users" || n == L"Usuários") return L"usuários";
-        if (n == L"Administrators" || n == L"Administradores") return L"administradores";
-        if (n == L"SYSTEM" || n == L"SISTEMA") return L"sistema";
-        if (n == L"Authenticated Users" || n == L"Usuários autenticados") return L"usuários autenticados";
-        return n;
-    }
+    if (LookupAccountSidW(nullptr, sid, name, &nn, dom, &dn, &use)) return name;
     LPWSTR str = nullptr;
     std::wstring r = ConvertSidToStringSidW(sid, &str) ? str : Tr(L"(desconhecido)");
     if (str) LocalFree(str);

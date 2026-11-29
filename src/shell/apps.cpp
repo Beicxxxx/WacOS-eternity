@@ -122,8 +122,9 @@ static std::wstring AumidOfWindow(HWND h) {
 }
 
 // Os nossos apps aparecem só com o nome do app (como no Mac), na língua escolhida, nunca "Sequoia ...".
-// Vazio: não é um dos nossos.
-static std::wstring OurName(const std::wstring& exe) {
+// Vazio: não é um dos nossos. Todos os apps do pacote: antes só os 7 primeiros, e os outros (Relógio, Clima...)
+// apareciam na barra de menus com a descrição em inglês do .exe em qualquer idioma. O Launchpad usa o mesmo.
+std::wstring apps::OurName(const std::wstring& exe) {
     std::wstring f = Lower(exe.substr(exe.find_last_of(L'\\') + 1));
     struct N { const wchar_t* exe; const wchar_t* pt; const wchar_t* en; };
     static const N names[] = {
@@ -134,10 +135,23 @@ static std::wstring OurName(const std::wstring& exe) {
         { L"wacoscalculator.exe", L"Calculadora", L"Calculator" },
         { L"wacosnotes.exe", L"Notas", L"Notes" },
         { L"wacosscreenshot.exe", L"Captura de Tela", L"Screenshot" },
+        { L"wacospreview.exe", L"Pré-Visualização", L"Preview" },
+        { L"wacosreminders.exe", L"Lembretes", L"Reminders" },
+        { L"wacoscalendar.exe", L"Calendário", L"Calendar" },
+        { L"wacostextedit.exe", L"TextEdit", L"TextEdit" },
+        { L"wacosclock.exe", L"Relógio", L"Clock" },
+        { L"wacosweather.exe", L"Clima", L"Weather" },
+        { L"wacoscontacts.exe", L"Contatos", L"Contacts" },
+        { L"wacosphotos.exe", L"Fotos", L"Photos" },
+        { L"wacostimemachine.exe", L"Time Machine", L"Time Machine" },
+        { L"wacosmusic.exe", L"Música", L"Music" },
+        { L"wacosquicktime.exe", L"QuickTime Player", L"QuickTime Player" },
+        { L"wacosforcequit.exe", L"Forçar Encerrar Aplicativos", L"Force Quit Applications" },
     };
     for (auto& n : names) if (f == n.exe) return TrPick(n.pt, n.en);
     return L"";
 }
+using apps::OurName;
 
 void apps::Relabel() {
     for (auto& a : list) {

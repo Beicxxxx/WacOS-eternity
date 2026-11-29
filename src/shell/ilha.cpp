@@ -1377,7 +1377,7 @@ void DrawTimer(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, D2D1_RECT_F b, 
             float x = L + (i % 3) * (cw + gap), y = y0 + 6 + (i / 3) * (ch + gap);
             D2D1_RECT_F r = D2D1::RectF(x, y, x + cw, y + ch);
             Chip(dc, br, r, ChipR(ch), Hover(H_PRESET, mins[i]) ? (g_pressHit == H_PRESET ? 2.f : 1.f) : 0.f);
-            Text(dc, br, std::to_wstring(mins[i]) + L" min", g_tfChip, r, WHITE);
+            Text(dc, br, std::to_wstring(mins[i]) + Tr(L" min"), g_tfChip, r, WHITE);
             AddHit(H_PRESET, r, mins[i]);
         }
         return;
@@ -1410,7 +1410,7 @@ void DrawTimer(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, D2D1_RECT_F b, 
     D2D1_RECT_F rp = D2D1::RectF(x, by - 14, x + 28, by + 14), rs = D2D1::RectF(x + 36, by - 14, x + 64, by + 14), r1 = D2D1::RectF(x + 128, by - 13, x + 180, by + 13);
     D2D1_RECT_F rm = D2D1::RectF(x + 72, by - 13, x + 122, by + 13);
     Chip(dc, br, rm, ChipR(26), Hover(H_TMINUS) ? 1.f : 0.f);
-    Text(dc, br, L"−1 min", g_tfChip, rm, left > 61000 ? WHITE : GRAY);
+    Text(dc, br, Tr(L"−1 min"), g_tfChip, rm, left > 61000 ? WHITE : GRAY);
     AddHit(H_TMINUS, rm);
     Chip(dc, br, rp, 14, Hover(H_TPAUSE) ? 1.f : 0.f);
     if (g_tPaused) Sym(dc, br, L"play.fill", Around(x + 15, by, 10, 11), ORANGE);
@@ -1418,7 +1418,7 @@ void DrawTimer(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, D2D1_RECT_F b, 
     Chip(dc, br, rs, 14, Hover(H_TSTOP) ? 1.f : 0.f);
     Glyph(dc, br, 0xE711, g_tfIconS, rs, WHITE);
     Chip(dc, br, r1, ChipR(26), Hover(H_TPLUS) ? 1.f : 0.f);
-    Text(dc, br, L"+1 min", g_tfChip, r1, WHITE);
+    Text(dc, br, Tr(L"+1 min"), g_tfChip, r1, WHITE);
     AddHit(H_TPAUSE, rp); AddHit(H_TSTOP, rs); AddHit(H_TPLUS, r1);
 }
 
@@ -1585,7 +1585,7 @@ void DrawContent(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, Mode m, doubl
             DrawProgressT(dc, br, D2D1::RectF(std::max(rr - 120, wingL + 28), cy - 2, rr, cy + 2), g_bri);
         } else if (g_hud == HUD_CAPS) {
             Glyph(dc, br, 0xE765, g_tfIconS, D2D1::RectF(wingL, cy - 9, wingL + 22, cy + 9), g_caps ? GREEN : GRAY);
-            Text(dc, br, g_caps ? L"Caps Lock" : Tr(L"Caps Lock desligado"), g_tfWingR, D2D1::RectF(rr - 130, cy - 8, rr, cy + 8), g_caps ? GREEN : GRAY);
+            Text(dc, br, g_caps ? Tr(L"Caps Lock") : Tr(L"Caps Lock desligado"), g_tfWingR, D2D1::RectF(rr - 130, cy - 8, rr, cy + 8), g_caps ? GREEN : GRAY);
         } else if (g_hud == HUD_SHOT) {  // "Captura feita" (issue #8): a câmera e o texto, rapidinho
             Sym(dc, br, L"camera.fill", D2D1::RectF(wingL + 2, cy - 6, wingL + 18, cy + 6), WHITE);
             Text(dc, br, g_shotClip ? Tr(L"Captura copiada") : Tr(L"Captura feita"), g_tfWingR, D2D1::RectF(rr - 150, cy - 8, rr, cy + 8), WHITE);

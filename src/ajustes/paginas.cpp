@@ -1583,7 +1583,7 @@ static void SiriBuscaModelos(int prov) {
                 std::wstring atual = Setting(L"siri_modelo", L"");
                 if (_wtoi(Setting(L"siri_provedor", L"0").c_str()) == prov && std::find(l.begin(), l.end(), atual) == l.end()) SetSetting(L"siri_modelo", l[0]);
                 g_siriErro.clear();
-            } else g_siriErro = erro;
+            } else g_siriErro = Tr(erro);  // "sem chave" / "sem conexão" (siri.h) no idioma do WacOS
             g_siriBuscando = 0;
             aj::Rebuild();
         });
@@ -2095,7 +2095,7 @@ Page Telas() {
     if (rates.size() > 1) {
         std::vector<std::wstring> ol;
         int cr = sys::RefreshRate(), ci = 0;
-        for (int k = 0; k < (int)rates.size(); k++) { ol.push_back(std::to_wstring(rates[k]) + L" Hertz"); if (rates[k] == cr) ci = k; }
+        for (int k = 0; k < (int)rates.size(); k++) { ol.push_back(std::to_wstring(rates[k]) + Tr(L" Hertz")); if (rates[k] == cr) ci = k; }
         p.groups.push_back(G({ Popup(L"Taxa de atualização", ol, [ci] { return ci; }, [rates](int k) { sys::SetRefreshRate(rates[k]); }) }));
     }
     p.groups.push_back(G({ Link(L"Escala", [] { OpenUri(L"ms-settings:display"); }, 0, 0, [] { return Fmt(L"%d%%", (int)std::lround(sys::ScaleFactor() * 100)); }) }));

@@ -464,8 +464,8 @@ void WorldOne(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1StrokeStyle
     std::wstring dia = dayDiff > 0 ? Tr(L"Amanhã") : dayDiff < 0 ? Tr(L"Ontem") : Tr(L"Hoje");
     long long ad = diff < 0 ? -diff : diff;
     wchar_t b[24];
-    if (ad % 60) swprintf_s(b, L"%ls%lld:%02lld H", diff < 0 ? L"−" : L"+", ad / 60, ad % 60);
-    else swprintf_s(b, L"%ls%lld H", diff < 0 ? L"−" : L"+", ad / 60);
+    if (ad % 60) swprintf_s(b, Tr(L"%ls%lld:%02lld H"), diff < 0 ? L"−" : L"+", ad / 60, ad % 60);
+    else swprintf_s(b, Tr(L"%ls%lld H"), diff < 0 ? L"−" : L"+", ad / 60);
     if (junto) Txt(dc, br, dia + L", " + b, 10, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - col / 2, y + 18, cx + col / 2, y + 33), sub);
     else {
         Txt(dc, br, dia, 10, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - col / 2, y + 18, cx + col / 2, y + 33), sub);
@@ -495,7 +495,7 @@ void PaintWorld(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1StrokeSty
 void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, float h, bool dark) {
     Weather wx; { std::lock_guard<std::mutex> lk(g_mx); wx = g_wx; }
     if (!dark) Sky(dc, w, h, wx.ok ? wx.code : 0, wx.ok ? wx.day : true);
-    std::wstring city = City();
+    std::wstring city = Tr(City());  // a cidade padrão (inglês, cidade_padrao.h) no idioma do WacOS
     wchar_t b[64];
     if (w < SMALL + 1) {  // pequeno: a cidade, a temperatura grande e, embaixo, o ícone, a condição e a máxima/mínima
         dc->PushAxisAlignedClip(D2D1::RectF(0, 0, w - 12, h), D2D1_ANTIALIAS_MODE_ALIASED);

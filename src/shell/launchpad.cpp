@@ -219,7 +219,10 @@ void Loader() {
                 for (auto& c : p) c = towlower(c);
                 if (p.size() >= low.size() && !p.compare(p.size() - low.size(), low.size(), low)) { tem = true; break; }
             }
-            if (!tem) { LApp a; a.name = n[1]; a.parsing = exe; a.proprio = true; found.push_back(std::move(a)); }
+            if (!tem) {  // o nome no idioma do WacOS (antes ficava o inglês da tabela em qualquer idioma)
+                LApp a; std::wstring nome = apps::OurName(exe);
+                a.name = nome.empty() ? n[1] : nome; a.parsing = exe; a.proprio = true; found.push_back(std::move(a));
+            }
         }
     }
     std::sort(found.begin(), found.end(), [](const LApp& a, const LApp& b) { return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; });
@@ -306,13 +309,17 @@ int CategoryOf(const std::wstring& name) {
     return NCATS - 1;  // Outros
 }
 
+// a categoria de um app da lista: os nossos (proprio) têm o nome no idioma do WacOS, que as palavras acima não
+// conhecem; o caminho do exe (WacOSCalculator, WacOSClock...) leva junto o nome em inglês
+int CatOf(const LApp& a) { return CategoryOf(a.proprio ? a.name + L" " + a.parsing : a.name); }
+
 void Filter() {
     g_view.clear();
     std::wstring q = g_query;
     for (auto& c : q) c = towlower(c);
     bool cats = liquid::On() && g_cat > 0;
     for (int i = 0; i < (int)g_all.size(); i++) {
-        if (cats && CategoryOf(g_all[i].name) != g_cat) continue;
+        if (cats && CatOf(g_all[i]) != g_cat) continue;
         if (launchpad::Escondido(g_all[i].name, g_all[i].parsing)) continue;  // tirado (modo tremendo, botão direito) ou do sistema
         if (!q.empty()) {
             std::wstring n = g_all[i].name;
@@ -470,7 +477,7 @@ std::vector<std::pair<std::wstring, std::vector<int>>> ApSections() {
     if (!sugg.empty()) out.push_back({ Tr(L"Sugestões"), sugg });
     for (int k = 1; k < NCATS; k++) {
         std::vector<int> v;
-        for (int i : g_view) if (CategoryOf(g_all[i].name) == k) v.push_back(i);
+        for (int i : g_view) if (CatOf(g_all[i]) == k) v.push_back(i);
         if (!v.empty()) out.push_back({ Tr(CATS[k]), v });
     }
     return out;

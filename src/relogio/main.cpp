@@ -267,7 +267,7 @@ void PaintWorldGolden(D2D1_SIZE_F sz, bool dark) {
         long long dh = (diffMin + (diffMin >= 0 ? 15 : -15)) / 30;
         std::wstring dayS = t.wDay == here.wDay ? Tr(L"Hoje") : (diffMin > 0 ? Tr(L"Amanhã") : Tr(L"Ontem"));
         wchar_t off[32] = L"";
-        if (dh % 2) swprintf_s(off, L", %+lld h 30", dh / 2); else if (dh) swprintf_s(off, L", %+lld h", dh / 2);
+        if (dh % 2) swprintf_s(off, Tr(L", %+lld h 30"), dh / 2); else if (dh) swprintf_s(off, Tr(L", %+lld h"), dh / 2);
         Text(dayS + off, g_tfCardSub, D2D1::RectF(x0 + 6, cy0 + 154, x0 + 164, cy0 + 170), dark ? Rgb(152, 152, 157) : Rgb(134, 134, 139));
         {   // ⤒ nascer  ⤓ pôr (sol pela metade com a seta), como na captura
             SYSTEMTIME ut; GetSystemTime(&ut);
@@ -369,8 +369,8 @@ void Paint() {
             std::wstring day = t.wDay == here.wDay ? Tr(L"Hoje") : (diffMin > 0 ? Tr(L"Amanhã") : Tr(L"Ontem"));
             wchar_t off[32];
             if (dh == 0) wcscpy_s(off, L"");
-            else if (dh % 2) swprintf_s(off, L", %+lld h 30", dh / 2);
-            else swprintf_s(off, L", %+lld h", dh / 2);
+            else if (dh % 2) swprintf_s(off, Tr(L", %+lld h 30"), dh / 2);
+            else swprintf_s(off, Tr(L", %+lld h"), dh / 2);
             D2D1_RECT_F row = D2D1::RectF(X, y, W, y + 74);
             Text(day + off, g_tfSub, D2D1::RectF(X, y + 10, W - 200, y + 30), gray);
             Text(CityName(i), g_tfRow, D2D1::RectF(X, y + 30, W - 200, y + 60), text);
@@ -435,7 +435,7 @@ void Paint() {
             for (int i = 0; i < 7; i++) {
                 D2D1_RECT_F r = D2D1::RectF(px + i * (pw + 3), y, px + i * (pw + 3) + pw, y + 34);
                 bool on = g_tmMin == presets[i];
-                wchar_t b[16]; swprintf_s(b, presets[i] >= 60 ? L"%d h" : L"%d min", presets[i] >= 60 ? presets[i] / 60 : presets[i]);
+                wchar_t b[16]; swprintf_s(b, presets[i] >= 60 ? Tr(L"%d h") : Tr(L"%d min"), presets[i] >= 60 ? presets[i] / 60 : presets[i]);
                 Fill(r, on ? Rgb(255, 159, 10, 0.3f) : (dark ? Rgb(58, 58, 60) : Rgb(229, 229, 234)), 8);
                 Text(b, g_tfBtn, r, on ? Rgb(255, 159, 10) : text);
                 g_hits.push_back({ H_TM_PRESET, presets[i], r });
