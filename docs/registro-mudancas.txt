@@ -2172,3 +2172,13 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - Dicionários do src/comum do worktree sincronizados com o main (com o vietnamita; build.rs lê "vi").
   Compilado (cargo build --release --workspace). Não testado ao vivo. Nada enviado ao GitHub.
   DESFAZER: git revert 6f119d3 no worktree e compilar de novo.
+
+[2026-11-29 23:20] Dock sem travar com pouca memória (C++ em main, Rust 97607f9)
+  - memoria.cpp / memoria.rs: memória mínima garantida para o Shell (SetProcessWorkingSetSizeEx, HARDWS_MIN):
+    memoria_reservada=<MB>, padrão 200 (150 em PC de até 8 GB, 100 em até 4 GB; 0 desliga). Log "memoria: N MB do
+    Shell garantidos na RAM".
+  - Prioridade do processador ABOVE_NORMAL fora do modo jogo (jogo.cpp/jogo.rs: antes voltava para NORMAL), prioridade
+    de memória normal, prioridade de GPU +2 nos dispositivos da interface e do vidro real.
+  - A limpeza na pressão alta/crítica não descarta mais a placa da interface nem a do vidro real (só a do gênio).
+  Compilado (build.cmd shell, cargo build --release --workspace). Não testado ao vivo.
+  DESFAZER: memoria_reservada=0 no ajustes.txt desliga a reserva; ou reverter os commits.
