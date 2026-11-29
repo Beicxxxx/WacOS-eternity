@@ -302,9 +302,44 @@ void NapTick(DWORD now) {
     }
 }
 
+// O Dock e a barra não travam quando outro app come a RAM (pedido do usuário, 29/11/2026; log: 5 travadas de 1 s com 5%
+// livre, uma delas um clique no Dock parado no driver de vídeo logo depois da limpeza). Três defesas:
+//  - memória mínima garantida (SetProcessWorkingSetSizeEx com QUOTA_LIMITS_HARDWS_MIN_ENABLE): o Windows não tira do
+//    Shell as primeiras N MB que ele usa (código, ícones, papel de parede), e passar o ponteiro no Dock não espera o
+//    disco. A permissão (SeIncreaseWorkingSetPrivilege) vem com qualquer usuário. memoria_reservada=<MB> (padrão 200;
+//    150 em PC de até 8 GB, 100 em até 4 GB; 0 desliga);
+//  - prioridade do processador um pouco acima do normal (o modo jogo baixa, como antes) e a de memória normal;
+//  - a placa de vídeo do Dock, da barra e do vidro real não é mais descartada na limpeza (o próximo desenho refazia
+//    tudo no driver com a RAM no fim) e pede prioridade de GPU um pouco maior.
+int ReservaMb() {
+    std::wstring v = shell::Setting(L"memoria_reservada", L"");
+    if (!v.empty()) return std::clamp(_wtoi(v.c_str()), 0, 1024);
+    MEMORYSTATUSEX ms{ sizeof(ms) };
+    GlobalMemoryStatusEx(&ms);
+    double gb = ms.ullTotalPhys / (1024.0 * 1024 * 1024);
+    return gb <= 4.5 ? 100 : gb <= 8.5 ? 150 : 200;
+}
+void ProtegeShell() {
+    int mb = ReservaMb();
+    HANDLE me = GetCurrentProcess();
+    if (mb > 0) {
+        SIZE_T mn = (SIZE_T)mb * 1024 * 1024, mx = (SIZE_T)std::max(mb * 4, 2048) * 1024 * 1024;
+        if (SetProcessWorkingSetSizeEx(me, mn, mx, QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE))
+            Log(L"memoria: %d MB do Shell garantidos na RAM (o Windows não leva para o disco)", mb);
+        else Log(L"memoria: não deu para garantir %d MB na RAM (erro %lu)", mb, GetLastError());
+    } else SetProcessWorkingSetSizeEx(me, (SIZE_T)-1, (SIZE_T)-1, QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE);
+    MEMORY_PRIORITY_INFORMATION mp{ MEMORY_PRIORITY_NORMAL };
+    SetProcessInformation(me, ProcessMemoryPriority, &mp, sizeof(mp));
+    if (!jogo::Ativo()) SetPriorityClass(me, ABOVE_NORMAL_PRIORITY_CLASS);
+}
+void PrioridadeGpu(ID3D11Device* d) {  // +2 (de -7 a 7): na fila da placa, o Dock passa na frente dos apps
+    if (!d) return;
+    IDXGIDevice* dx = nullptr;
+    if (SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(&dx))) && dx) { dx->SetGPUThreadPriority(2); dx->Release(); }
+}
+
 void Purge(const wchar_t* why) {
-    TrimGpu(ui::D3D());
-    TrimGpu(BackdropD3D());
+    // a placa do Dock, da barra (ui) e do vidro real fica (ver acima); só o gênio, que se refaz a cada animação
     TrimGpu(GenioD3D());
     // As páginas do PRÓPRIO Shell ficam (antes saíam todas): com a RAM no fim (Ableton com 15 GB, 4% livre) elas iam
     // para o disco e a interface parava ~2 s no próximo desenho, buscando de volta o papel de parede da mesa
@@ -326,6 +361,11 @@ void HelpersTick(DWORD now) {
 
 void CALLBACK Tick(HWND, UINT, UINT_PTR, DWORD) {
     DWORD now = GetTickCount();
+    {   // a prioridade de GPU depois que os dispositivos existem (o do vidro real nasce depois)
+        static ID3D11Device* feitos[2];
+        ID3D11Device* ds[2] = { ui::D3D(), BackdropD3D() };
+        for (int i = 0; i < 2; i++) if (ds[i] && ds[i] != feitos[i]) { PrioridadeGpu(ds[i]); feitos[i] = ds[i]; }
+    }
     PressaoMemoria p = MedirPressao();
     if (p.nivel != g_level) {
         Log(L"memoria: pressão %ls (disponível %.0f%%, commit %.0f%%)", p.nivel == 2 ? L"crítica" : p.nivel == 1 ? L"alta" : L"normal", p.livre * 100, p.commit * 100);
@@ -359,6 +399,7 @@ namespace memoria {
 void Start() {
     g_startedAt = GetTickCount();
     g_level = MedirPressao().nivel;
+    ProtegeShell();
     SetTimer(nullptr, T_MEM, 2000, Tick);
     g_ev = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, nullptr, OnEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     Log(L"memoria: ligado (pressão %ls; soneca de apps %ls)", g_level == 2 ? L"crítica" : g_level == 1 ? L"alta" : L"normal", NapOn() ? L"ligada" : L"desligada");

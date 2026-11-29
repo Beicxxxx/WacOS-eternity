@@ -149,7 +149,8 @@ void Ganchos(bool on) {
 }
 
 void Eco(bool on) {
-    SetPriorityClass(GetCurrentProcess(), on ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
+    // fora do modo jogo: um pouco acima do normal (o Dock não trava quando outro app ocupa o processador; memoria.cpp)
+    SetPriorityClass(GetCurrentProcess(), on ? BELOW_NORMAL_PRIORITY_CLASS : ABOVE_NORMAL_PRIORITY_CLASS);
     PROCESS_POWER_THROTTLING_STATE s{ PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
                                       on ? (ULONG)PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0UL };
     SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof(s));
