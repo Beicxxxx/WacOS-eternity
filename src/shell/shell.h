@@ -258,6 +258,7 @@ int ReservedBottom(HMONITOR mon);  // px que a linha do Dock ocupa embaixo com a
 int TopInset();         // px da barra no topo do monitor principal (0 com ela embaixo): de onde descem os painéis
 void Displays();        // monitores mudaram: uma barra em cada
 void ApplyTheme();      // claro/escuro mudou
+void IconsChanged();    // ícones da bandeja / estilo mudaram
 void SoundChanged(bool device);  // volume/mudo (ou, com device, a saída padrão) mudou, ou o menu Som abriu/fechou: redesenha
 bool SoundIcon(RECT* screen);    // onde está o ícone de som (tela); false se não está na barra
 }
