@@ -1029,6 +1029,7 @@
 { L"Data de Adição", L"Date Added" },
 { L"Leque", L"Fan" },
 { L"Grade", L"Grid" },
+{ L"Todos os monitores", L"All displays" },
 { L"Preencher", L"Fill" },
 { L"Parte de Cima", L"Top" },
 { L"Parte de Baixo", L"Bottom" },

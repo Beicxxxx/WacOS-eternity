@@ -31,6 +31,7 @@ struct Win {
     RECT src{};          // parte da janela mostrada (sem a borda invisível)
     D2D1_RECT_F from{}, to{};
     std::wstring title;
+    bool placeholder = false;
     // compositor: a foto da janela
     IDCompositionSurface* snap = nullptr;
     IDCompositionVisual* sv = nullptr;
@@ -74,7 +75,8 @@ int g_cur = 0;
 std::wstring g_appId, g_appName;  // Exposé do app: só as janelas deste app (vazio = Mission Control)
 bool g_appNext;  // ToggleApp pediu: a abertura que vem é o Exposé do app
 // a faixa de Mesas (no Exposé do app ela não existe; no Leopard também não: o Exposé do 10.5 só espalha as janelas)
-bool Bar() { return g_appId.empty() && !liquid::Leopard(); }
+bool AppExpose() { return !g_appId.empty(); }
+bool Bar() { return !AppExpose() && !liquid::Leopard(); }
 int g_hoverDesk = -1;     // Mesa sob o mouse na barra aberta (mostra o X)
 bool g_hoverX = false;    // mouse em cima do X
 HWND g_xWnd, g_xFor, g_xPending;  // X de fechar a janela sob o mouse (mais abaixo)
@@ -150,20 +152,27 @@ void WinCtrl(WORD vk) {  // Win+Ctrl+tecla: o Windows troca ou cria a área de t
 
 // ---- Janelas da mesa atual
 bool Wanted(HWND h, IVirtualDesktopManager* vdm) {
-    if (!IsWindowVisible(h) || IsIconic(h) || apps::IsShellWindow(h)) return false;
+    if (!IsWindowVisible(h) || apps::IsShellWindow(h) || shell::Nossa(h)) return false;
     LONG ex = GetWindowLongW(h, GWL_EXSTYLE);
     if ((ex & WS_EX_TOOLWINDOW) && !(ex & WS_EX_APPWINDOW)) return false;
     bool lone = GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW) && apps::LoneOwned(h);
     if (GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW) && !lone) return false;
     DWORD cloaked = 0;
     DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
-    if (cloaked) return false;
+    if (cloaked && (!AppExpose() || (cloaked & ~DWM_CLOAKED_SHELL))) return false;
     if (GetWindowTextLengthW(h) == 0 && !lone) return false;
     wchar_t cls[64]; GetClassNameW(h, cls, 64);
     if (mesa::IsDeskClass(cls) || !wcscmp(cls, L"Shell_TrayWnd")) return false;
     BOOL on = TRUE;
+    if (AppExpose()) return apps::ExposeId(h) == g_appId;
     if (vdm && SUCCEEDED(vdm->IsWindowOnCurrentVirtualDesktop(h, &on)) && !on) return false;
-    RECT r;
+    RECT r{};
+    if (IsIconic(h)) {
+        WINDOWPLACEMENT placement{ sizeof(placement) };
+        if (!GetWindowPlacement(h, &placement)) return false;
+        return MonitorFromRect(&placement.rcNormalPosition, MONITOR_DEFAULTTONEAREST) ==
+               MonitorFromRect(&g_mon, MONITOR_DEFAULTTONEAREST);
+    }
     if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) GetWindowRect(h, &r);
     if (r.right - r.left < 60 || r.bottom - r.top < 40) return false;
     RECT x;
@@ -174,11 +183,11 @@ void Collect() {
     for (auto& w : g_wins) { if (w.th) DwmUnregisterThumbnail(w.th); if (w.mini) DwmUnregisterThumbnail(w.mini); }
     g_wins.clear();
     IVirtualDesktopManager* vdm = nullptr;
-    if (!mesa::Standalone())  // sem o Explorador não há mesas virtuais (a interface é dele)
+    if (!AppExpose() && !mesa::Standalone())
         CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm));
     std::vector<HWND> hs;
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT))
-        if (Wanted(h, vdm) && (Bar() || apps::IdOfWindow(h) == g_appId)) hs.push_back(h);
+        if (Wanted(h, vdm)) hs.push_back(h);
     if (vdm) vdm->Release();
     // registra de baixo para cima: a miniatura registrada por último fica por cima
     for (auto it = hs.rbegin(); it != hs.rend(); ++it) {
@@ -187,8 +196,19 @@ void Collect() {
         if (FAILED(DwmGetWindowAttribute(w.h, DWMWA_EXTENDED_FRAME_BOUNDS, &w.frame, sizeof(w.frame)))) w.frame = wr;
         w.src = { w.frame.left - wr.left, w.frame.top - wr.top, w.frame.right - wr.left, w.frame.bottom - wr.top };
         wchar_t t[256]; GetWindowTextW(w.h, t, 256); w.title = t;
-        if (FAILED(DwmRegisterThumbnail(g_wnd, w.h, &w.th))) continue;
-        DwmRegisterThumbnail(g_wnd, w.h, &w.mini);
+        DWORD cloaked = 0;
+        DwmGetWindowAttribute(w.h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+        w.placeholder = IsIconic(w.h) || cloaked != 0;
+        if (w.placeholder) {
+            WINDOWPLACEMENT placement{ sizeof(placement) };
+            if (GetWindowPlacement(w.h, &placement)) w.frame = placement.rcNormalPosition;
+            if (w.frame.right - w.frame.left < 60 || w.frame.bottom - w.frame.top < 40)
+                w.frame = { g_mon.left, g_mon.top, g_mon.left + 640, g_mon.top + 400 };
+        } else if (FAILED(DwmRegisterThumbnail(g_wnd, w.h, &w.th))) {
+            w.placeholder = true;
+        }
+        if (IsRectEmpty(&w.frame)) w.frame = { g_mon.left, g_mon.top, g_mon.left + 640, g_mon.top + 400 };
+        if (Bar() && !w.placeholder) DwmRegisterThumbnail(g_wnd, w.h, &w.mini);
         wchar_t cls[64]; GetClassNameW(w.h, cls, 64);
         Log(L"mission control: janela \"%ls\" (%ls) %dx%d ex=%08X", w.title.c_str(), cls, w.frame.right - w.frame.left, w.frame.bottom - w.frame.top,
             (unsigned)GetWindowLongW(w.h, GWL_EXSTYLE));
@@ -321,10 +341,10 @@ void UpdateThumbs() {
         p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY;
         p.rcDestination = { (LONG)std::lround(c.left), (LONG)std::lround(c.top), (LONG)std::lround(c.right), (LONG)std::lround(c.bottom) };
         p.rcSource = w.src;
-        p.fVisible = !g_compAnim;
+        p.fVisible = !g_compAnim && !w.placeholder && !IsIconic(w.h);
         p.opacity = 255;
         p.fSourceClientAreaOnly = FALSE;
-        DwmUpdateThumbnailProperties(w.th, &p);
+        if (w.th) DwmUpdateThumbnailProperties(w.th, &p);
     }
 }
 
@@ -461,11 +481,34 @@ void Paint() {
     layer->Release();
     }
 windows:
+    for (size_t i = 0; i < g_wins.size(); ++i) {
+        const Win& w = g_wins[i];
+        bool card = w.placeholder || IsIconic(w.h);
+        if (!card && (!AppExpose() || (int)i == g_hover || g_closing)) continue;
+        D2D1_RECT_F r = Current(w);
+        r = { r.left / sc, r.top / sc, r.right / sc, r.bottom / sc };
+        D2D1_RECT_F title{ r.left, r.bottom + 5, r.right, r.bottom + 24 };
+        if (card) {
+            bool dark = ui::Dark();
+            br->SetColor(dark ? D2D1::ColorF(0.12f, 0.13f, 0.15f, 0.98f) : D2D1::ColorF(0.92f, 0.93f, 0.95f, 0.98f));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(r, 10, 10), br);
+            br->SetColor(D2D1::ColorF(dark ? 0xA0A4AB : 0x525863, 0.75f));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(r, 10, 10), br);
+            title = { r.left + 10, (r.top + r.bottom) / 2 - 10, r.right - 10, (r.top + r.bottom) / 2 + 10 };
+            br->SetColor(D2D1::ColorF(dark ? 0xFFFFFF : 0x1A1D20));
+        } else br->SetColor(D2D1::ColorF(1, 1, 1, 0.90f));
+        dc->DrawTextW(w.title.c_str(), (UINT32)w.title.size(), g_tfTitle, title, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
 
     // janela sob o mouse: contorno azul e o título embaixo
     if (g_hover >= 0 && g_hover < (int)g_wins.size() && !g_closing && !g_compAnim) {
         D2D1_RECT_F c = Current(g_wins[g_hover]);
         D2D1_RECT_F d = { c.left / sc, c.top / sc, c.right / sc, c.bottom / sc };
+        if (g_wins[g_hover].placeholder || IsIconic(g_wins[g_hover].h)) {
+            br->SetColor(D2D1::ColorF(0.04f, 0.52f, 1.f));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(d, 10, 10), br, 3.f);
+            goto hoverDone;
+        }
         if (liquid::Leopard()) {  // Leopard: a janela clareia um pouco e o título vem numa pílula escura no meio dela
             br->SetColor(D2D1::ColorF(1, 1, 1, 0.10f));
             dc->FillRectangle(d, br);
@@ -710,14 +753,17 @@ void Close(HWND pick) {
     g_closing = true;
     g_pick = pick;
     g_hover = -1;
-    for (auto& w : g_wins) { w.from = Current(w); w.to = FrameF(w); }
+    for (auto& w : g_wins) { w.from = Current(w); w.to = w.placeholder ? w.from : FrameF(w); }
     // a escolhida volta por cima das outras
     if (pick)
         for (size_t i = 0; i < g_wins.size(); i++)
             if (g_wins[i].h == pick && i + 1 < g_wins.size()) {
                 Win w = g_wins[i];
-                DwmUnregisterThumbnail(w.th);
-                DwmRegisterThumbnail(g_wnd, w.h, &w.th);
+                if (w.th) {
+                    DwmUnregisterThumbnail(w.th);
+                    w.th = nullptr;
+                    DwmRegisterThumbnail(g_wnd, w.h, &w.th);
+                }
                 g_wins.erase(g_wins.begin() + i);
                 g_wins.push_back(w);
                 break;
@@ -759,10 +805,14 @@ void Finish() {
     if (g_xWnd) ShowWindow(g_xWnd, SW_HIDE);
     g_xFor = nullptr; g_xHot = false;
     if (g_cd && g_cwins) { g_cwins->RemoveAllVisuals(); g_wallFx->SetOpacity(1.f); g_barFx->SetOpacity(1.f); g_cd->Commit(); }
-    if (g_pick) {
+    if (g_pick && IsWindow(g_pick)) {
+        DWORD cloak = 0;
+        if (AppExpose() && SUCCEEDED(DwmGetWindowAttribute(g_pick, DWMWA_CLOAKED, &cloak, sizeof(cloak))) &&
+            (cloak & DWM_CLOAKED_SHELL)) mesas::SwitchToWindow(g_pick);
+        if (IsIconic(g_pick)) ShowWindowAsync(g_pick, SW_RESTORE);
         shell::TrazPraFrente(g_pick);
-        g_pick = nullptr;
     }
+    g_pick = nullptr;
     if (g_wall) { g_wall->Release(); g_wall = nullptr; }
 }
 
@@ -1132,17 +1182,18 @@ void missioncontrol::Toggle() {
     SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, path, 0);
     if (g_wall) { g_wall->Release(); g_wall = nullptr; }
     LoadDeskWall(path);
-    g_comp = shell::Setting(L"mc_motor", L"composicao") == L"composicao" && CompInit();
+    LoadDesks();
+    SetWindowPos(g_wnd, HWND_TOPMOST, g_mon.left, g_mon.top, (int)W(), (int)H(), SWP_NOACTIVATE);
+    Collect();
+    bool hasCards = std::any_of(g_wins.begin(), g_wins.end(), [](const Win& w) { return w.placeholder; });
+    g_comp = !hasCards && !AppExpose() && shell::Setting(L"mc_motor", L"composicao") == L"composicao" && CompInit();
     if (!g_comp) {
         UINT ww = 0, wh = 0; std::vector<BYTE> px;
         if (path[0] && ui::LoadPng(path, ww, wh, px)) g_wall = ui::Bitmap(ui::Gpu(), ww, wh, px);
     }
-    LoadDesks();
-    SetWindowPos(g_wnd, HWND_TOPMOST, g_mon.left, g_mon.top, (int)W(), (int)H(), SWP_NOACTIVATE);
-    Collect();
-    for (auto& w : g_wins) w.from = FrameF(w);
     g_barFrom = g_barTo = 0;
     Layout(0);
+    for (auto& w : g_wins) w.from = w.placeholder ? w.to : FrameF(w);
     g_open = true; g_closing = false; g_hover = -1; g_pick = nullptr; g_hoverDesk = -1; g_hoverX = false; g_lDown = false;
     g_animAt = g_openAt = anim::Now();
     g_durMs = liquid::On() ? 300.f : std::min(550.f, anim::SpringDuration(RESPONSE, DAMPING) * 1000);

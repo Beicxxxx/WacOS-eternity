@@ -39,7 +39,7 @@ void Run(int c) {
         HWND fg = GetForegroundWindow();
         HWND root = fg ? GetAncestor(fg, GA_ROOTOWNER) : nullptr;
         apps::Refresh();
-        if (App* ap = root && !apps::IsShellWindow(root) ? apps::OfWindow(root) : nullptr) missioncontrol::ToggleApp(ap->id, ap->name);
+        if (App* ap = root && !apps::IsShellWindow(root) ? apps::OfWindow(root) : nullptr) missioncontrol::ToggleApp(apps::ExposeId(ap->id, ap->exe), ap->name);
     }
     else if (a == L"mesa") mesa::WinKey('D');
     else if (a == L"launchpad") launchpad::Toggle();

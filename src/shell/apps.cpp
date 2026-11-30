@@ -9,6 +9,7 @@
 #include <memory>
 #include <thread>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <wincodec.h>
 #include <propkey.h>
@@ -193,7 +194,7 @@ static std::wstring DisplayNameOf(const std::wstring& parsing) {
 }
 
 // Destino (.exe) e AUMID de um atalho.
-static void ReadLink(const std::wstring& lnk, std::wstring& target, std::wstring& aumid) {
+static void ReadLink(const std::wstring& lnk, std::wstring& target, std::wstring& aumid, std::wstring* icon = nullptr) {
     IShellLinkW* sl = nullptr;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) return;
     IPersistFile* pf = nullptr;
@@ -201,6 +202,8 @@ static void ReadLink(const std::wstring& lnk, std::wstring& target, std::wstring
         if (SUCCEEDED(pf->Load(lnk.c_str(), STGM_READ))) {
             wchar_t p[MAX_PATH] = {};
             if (SUCCEEDED(sl->GetPath(p, MAX_PATH, nullptr, 0))) target = p;
+            int index = 0;
+            if (icon && SUCCEEDED(sl->GetIconLocation(p, MAX_PATH, &index))) *icon = p;
             IPropertyStore* ps = nullptr;
             if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&ps)))) {
                 PROPVARIANT v; PropVariantInit(&v);
@@ -277,18 +280,36 @@ static bool IsTaskbarWindow(HWND h) {
 
 bool apps::IsAppWindow(HWND h) { return IsTaskbarWindow(h); }
 
+static bool ChromeExe(const std::wstring& exe) {
+    return exe.ends_with(L"\\chrome.exe") && exe.find(L"\\google\\") != std::wstring::npos;
+}
+
+static std::wstring WindowProperty(HWND h, REFPROPERTYKEY key) {
+    IPropertyStore* store = nullptr;
+    if (!h || FAILED(SHGetPropertyStoreForWindow(h, IID_PPV_ARGS(&store)))) return {};
+    PROPVARIANT value; PropVariantInit(&value);
+    std::wstring result;
+    if (SUCCEEDED(store->GetValue(key, &value)) && value.vt == VT_LPWSTR && value.pwszVal) result = value.pwszVal;
+    PropVariantClear(&value);
+    store->Release();
+    return result;
+}
+
 App* apps::OfWindow(HWND h) {
+    for (auto& a : list)
+        for (const auto& w : a.wins)
+            if (w.hwnd == h) return &a;
     std::wstring id = IdOfWindow(h);
     if (App* a = FindById(id)) return a;
     std::wstring exe = Lower(ExeOfWindow(h));
-    for (auto& a : list) if (!a.exe.empty() && a.exe == exe) return &a;
+    if (!ChromeExe(exe)) for (auto& a : list) if (!a.exe.empty() && a.exe == exe) return &a;
     return nullptr;
 }
 
 void apps::Save() {
     // atômico (.tmp + troca): o Shell encerrado no meio da gravação deixava o dock.txt vazio e o Dock sem apps fixos
     std::wstring s;
-    for (auto& a : list) if (a.pinned && !a.finder) s += a.id + L"\t" + a.launch + L"\t" + a.name + L"\t" + a.exe + L"\n";
+    for (auto& a : list) if (a.pinned && !a.finder) s += a.id + L"\t" + a.launch + L"\t" + a.name + L"\t" + a.exe + (a.chromeIcon.empty() ? L"" : L"\t" + a.chromeIcon) + L"\n";
     ajarq::GravarTexto(DataDir() + L"\\dock.txt", s);
 }
 
@@ -313,6 +334,7 @@ void apps::Load(const std::wstring& finderExe) {
             if (p.size() < 3) continue;
             if (p[0] == L"aumid:microsoft.windows.explorer") continue;  // o Finder já está no Dock
             App x; x.id = p[0]; x.launch = p[1]; x.name = p[2]; x.exe = p.size() > 3 ? p[3] : L""; x.pinned = true;
+            if (p.size() > 4 && ChromeExe(x.exe)) x.chromeIcon = p[4];
             if (std::wstring o = OurName(x.exe.empty() ? x.launch : x.exe); !o.empty()) x.name = o;
             list.push_back(x);
         }
@@ -366,6 +388,32 @@ static bool ExeDeUmApp(const std::wstring& exeLower) {
     return um;
 }
 
+
+static bool ChromeBrowser(const std::wstring& id, const std::wstring& exe) {
+    return ChromeExe(exe) && id.find(L"._crx_") == std::wstring::npos && id.find(L"._app_") == std::wstring::npos;
+}
+
+std::wstring apps::ExposeId(const std::wstring& id, const std::wstring& exe) {
+    return ChromeBrowser(id, exe) ? exe : id;
+}
+
+std::wstring apps::ExposeId(HWND h) {
+    std::wstring id = IdOfWindow(h), exe = Lower(ExeOfWindow(h));
+    if (ChromeBrowser(id, exe)) return exe;
+    for (const auto& a : list)
+        for (const auto& w : a.wins)
+            if (w.hwnd == h) return a.id;
+    return id;
+}
+
+static std::wstring ChromeWindowIcon(HWND h) {
+    std::wstring icon = WindowProperty(h, PKEY_AppUserModel_RelaunchIconResource);
+    if (icon.empty()) return {};
+    PathParseIconLocationW(icon.data());
+    icon.resize(wcslen(icon.c_str()));
+    return Lower(icon).ends_with(L"\\google profile.ico") ? icon : L"";
+}
+
 bool apps::Refresh() {
     struct Ctx {
         std::map<std::wstring, std::vector<AppWin>> found;  // id -> janelas (ordem Z)
@@ -383,7 +431,8 @@ bool apps::Refresh() {
         for (auto& a : list) if (a.id == id && a.pinned) { idFixo = true; break; }
         if (!idFixo) for (auto& a : list)
             if (a.id != id && !a.exe.empty() && Lower(a.exe) == exe &&
-                (id.rfind(L"aumid:", 0) != 0 || a.id.rfind(L"aumid:", 0) != 0 || (a.pinned && ExeDeUmApp(exe)))) { id = a.id; break; }
+                (ChromeExe(exe) ? a.pinned && a.id == exe && id == L"aumid:chrome" :
+                 (id.rfind(L"aumid:", 0) != 0 || a.id.rfind(L"aumid:", 0) != 0 || (a.pinned && ExeDeUmApp(exe))))) { id = a.id; break; }
         // app fixo que se atualizou enquanto o Shell rodava (o .exe novo está numa pasta de versão nova): é o mesmo
         // ícone do Dock, e o caminho guardado passa a ser o novo
         if (id.rfind(L"aumid:", 0) != 0 && exe.find_first_of(L"0123456789") != std::wstring::npos)
@@ -423,12 +472,23 @@ bool apps::Refresh() {
     for (auto& a : list) before += a.id + L"|" + std::to_wstring(a.wins.size()) + (a.recent ? L"r" : L"") + L";";
     for (auto& a : list) for (auto& w : a.wins) if (w.minimized) before += L"m" + std::to_wstring((ULONG_PTR)w.hwnd);
 
+    bool chromeIconChanged = false, saveProfiles = false;
+    auto updateChromeIcon = [&](App& a) {
+        if (a.wins.empty() || !a.chromeIcon.empty() || !ChromeBrowser(a.id, a.exe)) return;
+        std::wstring icon = ChromeWindowIcon(a.wins.front().hwnd);
+        if (!icon.empty() && icon != a.chromeIcon) {
+            a.chromeIcon = std::move(icon);
+            a.icon.clear();
+            a.mac = false;
+            chromeIconChanged = true;
+            saveProfiles |= a.pinned;
+        }
+    };
     for (auto& a : list) {
         auto it = found.find(a.id);
-        bool was = !a.wins.empty();
         a.wins = it != found.end() ? it->second : std::vector<AppWin>{};
         if (!a.wins.empty()) { a.launchedAt = 0; a.recent = false; }
-        (void)was;
+        updateChromeIcon(a);
     }
     for (auto& id : order) {  // abertos que não estão no Dock
         if (FindById(id)) continue;
@@ -436,6 +496,7 @@ bool apps::Refresh() {
         x.id = id;
         x.exe = exeOf[id];
         x.wins = found[id];
+        updateChromeIcon(x);
         // o nome bonito (descrição do .exe, nome do pacote) vem de uma thread: o GetFileVersionInfo carrega o .exe do
         // disco e segurou a interface 8 s neste tique de 1 s (pilha de 22/11/2026 19:59, issue #32). Até chegar, o do arquivo.
         bool pacote = id.rfind(L"aumid:", 0) == 0;
@@ -446,14 +507,23 @@ bool apps::Refresh() {
             if (arq.empty()) { arq = (pacote ? x.exe : x.launch); arq = arq.substr(arq.find_last_of(L'\\') + 1); if (arq.size() > 4) arq.resize(arq.size() - 4); }
             x.name = arq;
         }
-        std::thread([id, pacote, launch = x.launch, exe = x.exe, provisorio = x.name] {
+        std::thread([id, pacote, launch = x.launch, exe = x.exe, provisorio = x.name, window = x.wins.front().hwnd] {
             HRESULT ci = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            std::wstring n = pacote ? DisplayNameOf(launch) : ExeName(launch);
+            std::wstring n;
+            if (ChromeBrowser(id, exe)) {
+                n = WindowProperty(window, PKEY_AppUserModel_RelaunchDisplayNameResource);
+                if (n.starts_with(L"@")) {
+                    wchar_t display[512]{};
+                    if (SUCCEEDED(SHLoadIndirectString(n.c_str(), display, ARRAYSIZE(display), nullptr))) n = display;
+                    else n.clear();
+                }
+            }
+            if (n.empty()) n = pacote ? DisplayNameOf(launch) : ExeName(launch);
             if (n.empty()) n = ExeName(exe);
             if (SUCCEEDED(ci)) CoUninitialize();
             if (n.empty() || n == provisorio) return;
             shell::NaInterface([id, n, provisorio] {
-                for (auto& a : apps::list) if (a.id == id && a.name == provisorio) { a.name = n; dock::Update(); break; }
+                for (auto& a : apps::list) if (a.id == id && a.name == provisorio) { a.name = n; if (a.pinned) Save(); dock::Update(); break; }
             });
         }).detach();
         list.push_back(x);
@@ -470,7 +540,9 @@ bool apps::Refresh() {
     std::wstring after;
     for (auto& a : list) after += a.id + L"|" + std::to_wstring(a.wins.size()) + (a.recent ? L"r" : L"") + L";";
     for (auto& a : list) for (auto& w : a.wins) if (w.minimized) after += L"m" + std::to_wstring((ULONG_PTR)w.hwnd);  // minimizar/restaurar também conta
-    return before != after;
+    if (saveProfiles) Save();
+    if (chromeIconChanged) dock::IconsChanged(false);
+    return chromeIconChanged || before != after;
 }
 
 // Ícone do pacote do Sequoia para o app: pelo nome, pelo .exe ou por um apelido conhecido.
@@ -796,8 +868,28 @@ std::wstring apps::PackIconByName(const std::wstring& name, const std::wstring& 
     return PackIconFor(a);
 }
 
+static std::wstring ChromeProfileIcon(const App& a) {
+    if (!ChromeBrowser(a.id, a.exe)) return {};
+    if (!a.chromeIcon.empty()) return a.chromeIcon;
+    if (Lower(a.launch).ends_with(L".lnk")) {
+        std::wstring icon;
+        std::wstring target, aumid;
+        ReadLink(a.launch, target, aumid, &icon);
+        if (Lower(icon).ends_with(L"\\google profile.ico")) return icon;
+    }
+    return {};
+}
+
 void apps::EnsureIcon(App& a, int px) {
     if (!a.icon.empty() && (a.mac || (int)std::max(a.iw, a.ih) >= px)) return;
+    if (ChromeBrowser(a.id, a.exe) && CustomIcon(a.name, a.exe).empty()) {
+        std::wstring icon = ChromeProfileIcon(a);
+        if (!icon.empty() && (ui::LoadPng(icon, a.iw, a.ih, a.icon) || ui::ShellImage(icon, px, a.iw, a.ih, a.icon, false))) {
+            a.mac = false;
+            ui::TrimToSquare(a.iw, a.ih, a.icon);
+            return;
+        }
+    }
     std::wstring png = PackIconFor(a);
     if (!png.empty() && ui::LoadPng(png, a.iw, a.ih, a.icon)) { a.mac = true; return; }
     if (a.finder) return;
@@ -1106,6 +1198,20 @@ static void LaunchNow(App a, const std::wstring& args) {
             for (auto& x : apps::list) if (x.id == id0) { x.id = id; x.exe = exe; x.launch = launch; apps::Save(); break; }
         });
     }
+    if (ChromeBrowser(a.id, a.exe) && !Lower(a.launch).ends_with(L".lnk") &&
+        Lower(a.chromeIcon).ends_with(L"\\google profile.ico")) {
+        size_t end = a.chromeIcon.find_last_of(L'\\'), start = a.chromeIcon.find_last_of(L'\\', end - 1);
+        if (start != std::wstring::npos) {
+            std::wstring profile = a.chromeIcon.substr(start + 1, end - start - 1);
+            std::wstring folder = a.chromeIcon.substr(0, start);
+            if (folder.find(L'"') == std::wstring::npos && profile.find(L'"') == std::wstring::npos) {
+                std::wstring flags = L"--user-data-dir=\"" + folder + L"\" --profile-directory=\"" + profile + L"\"";
+                if (!args.empty()) flags += L" " + args;
+                if (apps::LaunchNoOcclusion(a.exe, flags, a.exe) ||
+                    (INT_PTR)ShellExecuteW(nullptr, L"open", a.exe.c_str(), flags.c_str(), nullptr, SW_SHOWNORMAL) > 32) return;
+            }
+        }
+    }
     for (const std::wstring* c : { &a.launch, &a.exe }) {
         std::wstring aumid = PackagedAumid(*c);
         if (aumid.empty()) continue;
@@ -1307,7 +1413,7 @@ bool apps::PinPath(const std::wstring& path, int at) {
     // já está no Dock (fixo ou aberto): só fixa
     for (auto& a : list) {
         if (a.finder) continue;
-        if (a.id == id || (!t.empty() && Lower(a.exe) == t)) { if (!a.pinned) SetPinned(a, true); return true; }
+        if (a.id == id || (!t.empty() && !ChromeExe(t) && Lower(a.exe) == t)) { if (!a.pinned) SetPinned(a, true); return true; }
     }
     App x;
     x.id = id;
