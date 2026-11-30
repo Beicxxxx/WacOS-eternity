@@ -6220,7 +6220,41 @@ static void PickerAccept(int clicked) {
         std::wstring name = g_pickName.text;
         while (!name.empty() && name.back() == L' ') name.pop_back();
         if (name.empty() || g_folder.empty()) { MessageBeep(MB_ICONWARNING); return; }
-        if (!g_pick.ext.empty() && PathFindExtensionW(name.c_str())[0] == 0) name += L"." + g_pick.ext;
+        // A extensão vem do tipo escolhido (como no Windows: o diálogo troca a extensão padrão pela do tipo). O Ableton
+        // manda SetDefaultExtension("alp") até ao exportar WAV ou salvar o .als: o arquivo virava "Nome.alp" e o Ableton
+        // ainda somava ".wav" ("Nome.alp.wav" na pasta My Songs). A extensão padrão só vale com tipo sem extensão única.
+        std::wstring tipoExt, padroes;
+        if (!g_pick.types.empty()) {
+            padroes = g_pick.types[std::clamp(g_pick.type, 0, (int)g_pick.types.size() - 1)].second;
+            size_t a = 0;
+            while (a <= padroes.size() && tipoExt.empty()) {
+                size_t b = padroes.find(L';', a); if (b == std::wstring::npos) b = padroes.size();
+                std::wstring p = padroes.substr(a, b - a);
+                while (!p.empty() && p.front() == L' ') p.erase(0, 1);
+                if (p.size() > 2 && p.rfind(L"*.", 0) == 0 && p.find_first_of(L"*?", 2) == std::wstring::npos) tipoExt = p.substr(2);
+                a = b + 1;
+            }
+        }
+        std::wstring quer = !tipoExt.empty() ? tipoExt : g_pick.ext;
+        std::wstring atual = PathFindExtensionW(name.c_str());
+        // a extensão digitada já é de um dos padrões do tipo? ("Nome (v3.6)" não tem extensão de verdade: ".6)")
+        auto doTipo = [&](const std::wstring& e) {
+            if (e.size() < 2) return false;
+            size_t a = 0;
+            while (a <= padroes.size()) {
+                size_t b = padroes.find(L';', a); if (b == std::wstring::npos) b = padroes.size();
+                std::wstring p = padroes.substr(a, b - a);
+                while (!p.empty() && p.front() == L' ') p.erase(0, 1);
+                if (p == L"*.*" || p == L"*" || (p.size() > 2 && !_wcsicmp(p.c_str() + 1, e.c_str()))) return true;
+                a = b + 1;
+            }
+            return false;
+        };
+        if (!quer.empty()) {
+            if (!tipoExt.empty() && !atual.empty() && !g_pick.ext.empty() && !_wcsicmp(atual.c_str() + 1, g_pick.ext.c_str()) && !doTipo(atual))
+                name = name.substr(0, name.size() - atual.size()) + L"." + tipoExt;  // "Nome.alp" com o tipo WAV: "Nome.wav"
+            else if (atual.empty() || (!tipoExt.empty() && !doTipo(atual))) name += L"." + quer;
+        }
         std::wstring path = Join(g_folder, name);
         if (g_pick.overwrite && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
             std::wstring q = L"“" + name + Tr(L"” já existe. Deseja substituí-lo?");

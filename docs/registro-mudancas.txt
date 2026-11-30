@@ -2217,3 +2217,9 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - quicklook.cpp/quicklook.rs: o player nasce vazio e o arquivo abre com CreateMediaItemFromURL assíncrono
     (MEDIAITEM_CREATED -> SetMediaItem). Antes o Dock e a barra paravam ~1 s a cada vídeo. Instalado no PC.
   DESFAZER: git revert 27142bb.
+
+[2026-11-30 23:10] Salvar pelo Finder: extensão do tipo escolhido (Ableton .alp.wav) (C++ e Rust 397a7a7)
+  - finder/main.cpp e escolher.rs: a extensão vem do tipo selecionado (*.wav, *.als); a extensão padrão do app só vale
+    com tipo sem extensão única. O Ableton manda SetDefaultExtension("alp") até ao exportar WAV: saía "Nome.alp" e o
+    Ableton somava .wav. "Nome.alp" com o tipo WAV vira "Nome.wav". Instalado no PC (Finder e a reserva nova).
+  DESFAZER: git revert do commit.
