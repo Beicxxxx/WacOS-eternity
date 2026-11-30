@@ -298,9 +298,20 @@ void MandaComando(HWND target, int nosso) {
     std::thread([target, it] {
         MENUINFO mi{ sizeof(mi) }; mi.fMask = MIM_STYLE;
         bool porPos = IsMenu(it.menu) && GetMenuInfo(it.menu, &mi) && (mi.dwStyle & MNS_NOTIFYBYPOS);
-        if (IsMenu(it.menu))
-            SendMessageTimeoutW(target, WM_MENUSELECT, MAKEWPARAM(porPos ? it.pos : it.id, 0), (LPARAM)it.menu, SMTO_ABORTIFHUNG, 200, nullptr);
-        SendMessageTimeoutW(target, WM_MENUSELECT, MAKEWPARAM(0, 0xFFFF), 0, SMTO_ABORTIFHUNG, 200, nullptr);  // o menu fechou
+        // Issue #359 (After Effects de novo): o app só aceita o comando dentro do "laço do menu", como quando o menu
+        // dele é aberto de verdade. A mesma sequência que o Windows manda: entra no laço, abre a barra e o submenu,
+        // destaca o item, fecha e sai do laço; o comando vem por último.
+        auto envia = [&](UINT m, WPARAM w, LPARAM l) { SendMessageTimeoutW(target, m, w, l, SMTO_ABORTIFHUNG, 200, nullptr); };
+        HMENU barra = GetMenu(target);
+        envia(WM_ENTERMENULOOP, FALSE, 0);
+        if (IsMenu(barra)) envia(WM_INITMENU, (WPARAM)barra, 0);
+        if (IsMenu(it.menu)) {
+            envia(WM_INITMENUPOPUP, (WPARAM)it.menu, 0);
+            envia(WM_MENUSELECT, MAKEWPARAM(porPos ? it.pos : it.id, 0), (LPARAM)it.menu);
+        }
+        envia(WM_MENUSELECT, MAKEWPARAM(0, 0xFFFF), 0);  // o menu fechou
+        if (IsMenu(it.menu)) envia(WM_UNINITMENUPOPUP, (WPARAM)it.menu, 0);
+        envia(WM_EXITMENULOOP, FALSE, 0);
         if (porPos) PostMessageW(target, WM_MENUCOMMAND, (WPARAM)it.pos, (LPARAM)it.menu);
         else PostMessageW(target, WM_COMMAND, MAKEWPARAM(it.id, 0), 0);
         Log(L"menu do app: item %u (posição %d) -> %ls", it.id, it.pos, porPos ? L"WM_MENUCOMMAND" : L"WM_COMMAND");
