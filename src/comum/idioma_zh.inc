@@ -2054,3 +2054,6 @@
 { L"Minimal", L"极简 (Minimal)" },
 { L"Filtro em tons de cinza para ícones originais", L"为原始图标应用灰度滤镜" },
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"为菜单栏中的原始应用图标添加单色灰度滤镜。Minimal 风格仅对部分内置支持的应用生效。" },
+{ L"Todos os monitores", L"所有显示器" },
+{ L"Armazenamento na Nuvem", L"云存储" },
+{ L"Locais Remotos", L"远程位置" },

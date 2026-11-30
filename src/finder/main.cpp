@@ -7331,7 +7331,7 @@ static void BuildSidebar() {
 
     // Serviços de nuvem instalados aparecem juntos sob um título comum.
     if (g_sideCloud && !clouds.empty()) {
-        g_side.push_back({ L"Cloud Storage", L"", 0, true });
+        g_side.push_back({ Tr(L"Armazenamento na Nuvem"), L"", 0, true });
         for (auto& c : clouds) { SideEntry e{ c.rotulo, c.caminho, 0xE753, false }; e.cloud = c.provider; g_side.push_back(std::move(e)); }
     }
 
@@ -7371,10 +7371,12 @@ static void BuildSidebar() {
             FindClose(find);
         }
     }
-    g_side.push_back({ Tr(L"Este Computador"), L"", 0, true });
+    // o título "Locais" e o item Este Computador (a visão das unidades, com a ordem por letra do PR #294) ficam
+    g_side.push_back({ Tr(L"Locais"), L"", 0, true });
+    { SideEntry pc{ Tr(L"Este Computador"), L"", 0xE7F4, false }; pc.tag = VIEW_COMPUTER; g_side.push_back(pc); }
     g_side.insert(g_side.end(), localDrives.begin(), localDrives.end());
     if (!remoteDrives.empty()) {
-        g_side.push_back({ L"Remote Locations", L"", 0, true });
+        g_side.push_back({ Tr(L"Locais Remotos"), L"", 0, true });
         g_side.insert(g_side.end(), remoteDrives.begin(), remoteDrives.end());
     }
     }
@@ -7462,7 +7464,7 @@ static void FinderSettings() {
     }
     ctxmenu::Item sep; sep.separator = true;
     items.push_back(sep);
-    if (!nuvem::PastasNuvem().empty()) { ctxmenu::Item c; c.label = L"Cloud Storage"; c.id = 40; c.checked = g_sideCloud; c.icon = 0xE753; items.push_back(c); }
+    if (!nuvem::PastasNuvem().empty()) { ctxmenu::Item c; c.label = Tr(L"Armazenamento na Nuvem"); c.id = 40; c.checked = g_sideCloud; c.icon = 0xE753; items.push_back(c); }
     { ctxmenu::Item c; c.label = Tr(L"Locais"); c.id = 41; c.checked = g_sideDrives; c.icon = 0xEDA2; items.push_back(c); }
     { ctxmenu::Item c; c.label = Tr(L"Etiquetas"); c.id = 42; c.checked = g_sideTags; c.icon = 0xE8EC; items.push_back(c); }
     items.push_back(sep);
