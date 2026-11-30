@@ -2212,3 +2212,8 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - menubar.cpp/menubar.rs: antes do comando, WM_ENTERMENULOOP, WM_INITMENU, WM_INITMENUPOPUP e WM_MENUSELECT; depois
     WM_UNINITMENUPOPUP e WM_EXITMENULOOP (o After Effects só age dentro do laço). Instalado no PC. Não testado no After Effects.
   DESFAZER: git revert 5f87e15.
+
+[2026-11-30 23:05] Quick Look: vídeo abre fora da thread da interface (C++ 27142bb, Rust)
+  - quicklook.cpp/quicklook.rs: o player nasce vazio e o arquivo abre com CreateMediaItemFromURL assíncrono
+    (MEDIAITEM_CREATED -> SetMediaItem). Antes o Dock e a barra paravam ~1 s a cada vídeo. Instalado no PC.
+  DESFAZER: git revert 27142bb.
