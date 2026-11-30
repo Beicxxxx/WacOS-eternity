@@ -2182,3 +2182,23 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - A limpeza na pressão alta/crítica não descarta mais a placa da interface nem a do vidro real (só a do gênio).
   Compilado (build.cmd shell, cargo build --release --workspace). Não testado ao vivo.
   DESFAZER: memoria_reservada=0 no ajustes.txt desliga a reserva; ou reverter os commits.
+
+[2026-11-30 21:00] PRs e issues da build-60 (C++ em main, Rust em claude/rust-port-teste-23da8b)
+  - PRs mesclados no main (local, sem push): #333 #338 #345 #332 (+ #324) #343 #339 #349 #358 #355 #305. O #347 ficou
+    de fora (muda o maximizar de todos os apps dentro da DLL das janelas; precisa de teste ao vivo).
+  - Ajustes nos PRs: BOM UTF-8 devolvido em paginas.cpp, finder/main.cpp, dock.cpp, letra.cpp e shell/main.cpp; a
+    busca de letras (#349) só com a letra ligada (ilha_letra=0 por padrão: manda título e artista ao NetEase); o
+    Finder (#343) voltou a ter o item Este Computador e os títulos traduzidos; o Dock (#355) continua só na tela
+    principal por padrão (dock_monitor=todos liga em todos); textos dos PRs traduzidos nos 12 idiomas.
+  - Issues: #350/#348 (vidro atrasado ao arrastar widgets/notificações: o ritmo lento só com papel de parede animado),
+    #337 (pede a captura sem borda amarela), #321 (Spotlight fecha quando outro app vai para a frente), #311 (app aberto
+    pelo Spotlight fica na frente), #313 (Launchpad abre com um clique), #314 (pilha de Downloads não fecha sozinha),
+    #329/#269 (volume da Central desenhado um quadro por vez), #306 (pastas da mesa azuis em todos os temas), #357
+    (data de hoje no ícone do Calendário), #346 (reserva do Finder recusa idioma velho; nomes do estilo de ícones com
+    espaço), #328 (Fahrenheit automático só nos países que usam), #336 (gênio do segundo monitor), #304 (degradê da
+    borda do vidro reaproveitado), #335 (cinza sólido em vez de preto com a Economia de energia), #352 (Lively: só a
+    lista de ícones do Explorador some, não a DefView), #326 (Rust: verificação de atualização sem a instalação normal).
+  - Rust: todos os PRs e correções portados (commits 7af1cda..fbc7360); #355 no Rust: perfis do Chrome, App Exposé com
+    cartões, zonas de encaixe por DPI, tela cheia melhor e o Dock em todos os monitores (opção).
+  Compilado (build.cmd, build.cmd janelas, cargo build --release --workspace). Não testado ao vivo. Nada enviado.
+  DESFAZER: git reset para 200d95f no main só com autorização (há merges); no Rust, git revert dos commits.
