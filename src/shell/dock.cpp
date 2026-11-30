@@ -2417,8 +2417,10 @@ bool CreateView(HINSTANCE hi) {
 
 void SyncDisplays() {
     if (!g_primaryDock.icons || ctxmenu::IsOpen()) return;
-    std::wstring selected = shell::Setting(L"dock_monitor", L"todos");
-    g_allMonitors = selected.empty() || selected == L"todos";
+    // PR #355: o Dock em todos os monitores é escolha da pessoa (Ajustes > Mesa e Dock > Monitor do Dock); o padrão
+    // continua o Dock só na tela principal, como antes
+    std::wstring selected = shell::Setting(L"dock_monitor", L"");
+    g_allMonitors = selected == L"todos";
     std::vector<HMONITOR> monitors;
     if (g_allMonitors)
         EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM p) -> BOOL {

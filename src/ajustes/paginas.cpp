@@ -1971,7 +1971,7 @@ Page MesaDock() {
     }, [](int i) { SetSetting(L"dock_posicao", i == 0 ? L"esquerda" : i == 2 ? L"direita" : L"baixo"); });
     // Monitor do Dock (dock_monitor = nome do monitor, ex. \\.\DISPLAY2; vazio = o principal). A barra de
     // menus fica em todos; o Dock só neste.
-    std::vector<std::wstring> monDev{ L"todos", L"principal" }, monName{ L"Todos os monitores", L"Tela principal" };
+    std::vector<std::wstring> monDev{ L"", L"todos" }, monName{ L"Tela principal", L"Todos os monitores" };  // PR #355: "todos" é opção, o padrão segue o principal
     {
         struct Ctx { std::vector<std::wstring>*dev, *name; } ctx{ &monDev, &monName };
         EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM p) -> BOOL {
