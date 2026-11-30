@@ -2202,3 +2202,8 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
     cartões, zonas de encaixe por DPI, tela cheia melhor e o Dock em todos os monitores (opção).
   Compilado (build.cmd, build.cmd janelas, cargo build --release --workspace). Não testado ao vivo. Nada enviado.
   DESFAZER: git reset para 200d95f no main só com autorização (há merges); no Rust, git revert dos commits.
+
+[2026-11-30 21:55] Dock: Finder, Downloads e Lixeira voltaram (erro meu no #357)
+  - A linha da data do Calendário entrou no meio do 'if (b) ... else if' do dock.cpp: a pasta de reserva era
+    desenhada por cima do Finder, dos Downloads e da Lixeira. A data agora é desenhada depois. O Rust não tinha o erro.
+  Compilado (build.cmd shell) e instalado no PC. DESFAZER: git revert do commit.
