@@ -1945,7 +1945,7 @@ Page MesaDock() {
     }, [](int i) { SetSetting(L"dock_posicao", i == 0 ? L"esquerda" : i == 2 ? L"direita" : L"baixo"); });
     // Monitor do Dock (dock_monitor = nome do monitor, ex. \\.\DISPLAY2; vazio = o principal). A barra de
     // menus fica em todos; o Dock só neste.
-    std::vector<std::wstring> monDev{ L"" }, monName{ L"Tela principal" };
+    std::vector<std::wstring> monDev{ L"todos", L"principal" }, monName{ L"Todos os monitores", L"Tela principal" };
     {
         struct Ctx { std::vector<std::wstring>*dev, *name; } ctx{ &monDev, &monName };
         EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM p) -> BOOL {
@@ -1964,7 +1964,7 @@ Page MesaDock() {
     Row monRow = Popup(L"Monitor do Dock", monName,
                        [monDev] { std::wstring v = Setting(L"dock_monitor", L""); for (int i = 0; i < (int)monDev.size(); i++) if (!_wcsicmp(v.c_str(), monDev[i].c_str())) return i; return 0; },
                        [monDev](int i) { SetSetting(L"dock_monitor", monDev[std::clamp(i, 0, (int)monDev.size() - 1)]); });
-    monRow.enabled = monDev.size() > 1;
+    monRow.enabled = monDev.size() > 2;
     // Inteligente: só esconde quando uma janela encosta no Dock (pedido de um usuário no Reddit)
     // issue #179: "Desligado" tira o Dock de vez (para usar outro, como o MyDockFinder), sem reservar espaço
     Row hide = Popup(L"Ocultar o Dock", { L"Nunca", L"Automaticamente", L"Quando uma janela encostar nele", L"Desligado (nunca aparece)" },

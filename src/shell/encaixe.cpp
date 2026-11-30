@@ -11,6 +11,7 @@
 // bordas invisíveis e guarda o tamanho de antes); as outras o Shell move direto.
 #include "shell.h"
 #include <dwmapi.h>
+#include <shellscalingapi.h>
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -52,6 +53,7 @@ void SilenceWindows() {
 }
 
 RECT Visible(HWND h, RECT& wr) {
+    wr = {};
     GetWindowRect(h, &wr);
     RECT vis = wr, box;
     if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &vis, sizeof(vis)))) vis = wr;
@@ -62,20 +64,39 @@ RECT Visible(HWND h, RECT& wr) {
 
 // alvo pelo ponteiro: 0 nada, 1 metade/quarto em *t, 2 preencher (a área de trabalho)
 int Target(HWND h, RECT* t) {
-    POINT c; GetCursorPos(&c);
+    POINT c{};
+    if (!GetCursorPos(&c)) return 0;
+    HMONITOR monitor = MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{ sizeof(mi) };
-    if (!GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST), &mi)) return 0;
-    RECT m = mi.rcMonitor, wa = mi.rcWork;
-    float sc = ui::Scale(h);
-    int e = (int)(4 * sc), q = (int)(60 * sc);
-    bool L = c.x <= m.left + e, R = c.x >= m.right - 1 - e, T = c.y <= std::max<LONG>(m.top + e, wa.top);
-    LONG mx = (wa.left + wa.right) / 2, my = (wa.top + wa.bottom) / 2;
-    if (L || R) {
-        *t = L ? RECT{ wa.left, wa.top, mx, wa.bottom } : RECT{ mx, wa.top, wa.right, wa.bottom };
-        if (c.y <= wa.top + q) t->bottom = my; else if (c.y >= wa.bottom - q) t->top = my;
+    if (!GetMonitorInfoW(monitor, &mi)) return 0;
+    const RECT& m = mi.rcMonitor;
+    RECT wa = shell::WorkAreaFor(monitor);
+    if (IsRectEmpty(&wa)) wa = mi.rcWork;
+    UINT dpiX = 0, dpiY = 0;
+    float sc = SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX ? dpiX / 96.f : ui::Scale(h);
+    int edge = std::max(1, (int)(12 * sc));
+    LONG available = std::min(wa.right - wa.left, wa.bottom - wa.top);
+    int corner = std::clamp((int)(available * 0.15f), (int)(72 * sc), (int)(160 * sc));
+    LONG left = std::max(m.left, wa.left) + edge, right = std::min(m.right, wa.right) - 1 - edge;
+    LONG top = std::max(m.top, wa.top) + edge, bottom = std::min(m.bottom, wa.bottom) - 1 - edge;
+    LONG mx = wa.left + (wa.right - wa.left) / 2, my = wa.top + (wa.bottom - wa.top) / 2;
+    bool leftSide = c.x <= left, rightSide = c.x >= right;
+    bool nearTop = c.y <= top + corner, nearBottom = c.y >= bottom - corner;
+    bool leftCorner = (leftSide && (nearTop || nearBottom)) ||
+                      ((c.y <= top || c.y >= bottom) && c.x <= left + corner);
+    bool rightCorner = (rightSide && (nearTop || nearBottom)) ||
+                       ((c.y <= top || c.y >= bottom) && c.x >= right - corner);
+    if (leftCorner || rightCorner) {
+        bool lower = nearBottom && (!nearTop || c.y > my);
+        *t = leftCorner ? RECT{ wa.left, wa.top, mx, wa.bottom } : RECT{ mx, wa.top, wa.right, wa.bottom };
+        if (lower) t->top = my; else t->bottom = my;
         return 1;
     }
-    if (T) { *t = wa; return 2; }
+    if (leftSide || rightSide) {
+        *t = leftSide ? RECT{ wa.left, wa.top, mx, wa.bottom } : RECT{ mx, wa.top, wa.right, wa.bottom };
+        return 1;
+    }
+    if (c.y <= top) { *t = wa; return 2; }
     return 0;
 }
 
@@ -167,26 +188,29 @@ void Place(HWND h, RECT want) {
     SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     // tamanho mínimo maior que o quarto: a janela crescia para baixo/direita a partir do canto de cima e, nos cantos de
     // baixo (ou à direita), saía da tela (#205). Encostada na borda de baixo/direita, sobe/vai para a esquerda até caber
-    RECT now; GetWindowRect(h, &now);
-    MONITORINFO mi{ sizeof(mi) };
-    if (GetMonitorInfoW(MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST), &mi)) {
+    RECT now{};
+    RECT area = shell::WorkAreaFor(MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST));
+    if (GetWindowRect(h, &now) && !IsRectEmpty(&area)) {
         LONG dx = 0, dy = 0;
-        if (now.bottom > r.bottom && want.bottom >= mi.rcWork.bottom) dy = r.bottom - now.bottom;
-        if (now.right > r.right && want.right >= mi.rcWork.right) dx = r.right - now.right;
+        if (now.bottom > r.bottom && want.bottom >= area.bottom) dy = r.bottom - now.bottom;
+        if (now.right > r.right && want.right >= area.right) dx = r.right - now.right;
         if (dx || dy) SetWindowPos(h, nullptr, now.left + dx, now.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
 UINT TileMsg() { static UINT m = RegisterWindowMessageW(L"MacJanelaEncaixar"); return m; }
 
-// manda a janela para o alvo (kind 1: retângulo visível t; 2: preencher)
-void Apply(HWND h, int kind, RECT t, RECT start) {
-    if (GetPropW(h, L"MacJanela")) {  // a DLL encaixa (bordas invisíveis, tamanho de antes, "ampliar" animado)
-        if (kind == 2) PostMessageW(h, TileMsg(), 0, 0);
-        else PostMessageW(h, TileMsg(), MAKEWPARAM((WORD)(short)t.right, (WORD)(short)t.bottom), MAKELPARAM((WORD)(short)t.left, (WORD)(short)t.top));
-        return;
+// Encaixa na área visível pedida e guarda o tamanho para restaurar no arrasto seguinte.
+void Apply(HWND h, RECT t, RECT start) {
+    if (GetPropW(h, L"MacJanela")) {
+        DWORD_PTR applied = 0;
+        if (SendMessageTimeoutW(h, TileMsg(), MAKEWPARAM((WORD)(short)t.right, (WORD)(short)t.bottom),
+                                MAKELPARAM((WORD)(short)t.left, (WORD)(short)t.top), SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                                120, &applied) && applied) return;
     }
-    if (!g_before.count(h)) g_before[h] = start;
+    auto last = g_tiled.find(h);
+    if (last == g_tiled.end() || last->second.right - last->second.left != start.right - start.left ||
+        last->second.bottom - last->second.top != start.bottom - start.top) g_before[h] = start;
     Place(h, t);
     RECT now; GetWindowRect(h, &now);
     g_tiled[h] = now;
@@ -210,7 +234,7 @@ bool Candidate(HWND h) {
 void CALLBACK OnEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD, DWORD) {
     if (obj != OBJID_WINDOW) return;
     if (ev == EVENT_SYSTEM_MOVESIZESTART) {
-        if (!Candidate(h) || !Enabled()) return;
+        if (g_drag || !Candidate(h) || !Enabled()) return;
         SilenceWindows();  // (o Ajustes pode ter religado)
         // arrastar ou redimensionar? o ponto em que o botão desceu diz (borda = redimensionar)
         POINT c; GetCursorPos(&c);
@@ -228,16 +252,14 @@ void CALLBACK OnEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD, DW
         Hide();
         if (!IsWindow(d)) return;
         RECT t; int k = Target(d, &t);
-        RECT now; GetWindowRect(d, &now);
+        RECT now{};
+        if (!Enabled() || !GetWindowRect(d, &now)) return;
         bool hasDll = GetPropW(d, L"MacJanela") != nullptr;
-        if (!hasDll && (now.right - now.left != g_start.right - g_start.left || now.bottom - now.top != g_start.bottom - g_start.top)) return;  // redimensionou
+        if (!hasDll && (now.right - now.left != g_start.right - g_start.left ||
+                        now.bottom - now.top != g_start.bottom - g_start.top)) return;  // redimensionou
         if (k) {
-            if (k == 2 && !hasDll) {
-                MONITORINFO mi{ sizeof(mi) }; GetMonitorInfoW(MonitorFromRect(&t, MONITOR_DEFAULTTONEAREST), &mi);
-                t = mi.rcWork;
-            }
-            Log(L"encaixe: %ls (%ld,%ld %ldx%ld)", k == 2 ? L"preencher" : L"borda", t.left, t.top, t.right - t.left, t.bottom - t.top);
-            Apply(d, k, t, g_start);
+            Log(L"encaixe: %ls (%ld,%ld %ldx%ld)", k == 2 ? L"preencher" : L"zona", t.left, t.top, t.right - t.left, t.bottom - t.top);
+            Apply(d, t, g_start);
             return;
         }
         // sem a DLL: arrastou uma janela encaixada por nós para longe da borda -> volta ao tamanho de antes,
@@ -289,8 +311,15 @@ void encaixe::Half(HWND h, bool right) {
     if (!h || !IsWindow(h)) return;
     MONITORINFO mi{ sizeof(mi) };
     GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
-    RECT a = mi.rcWork, s; GetWindowRect(h, &s);
-    LONG cx = (a.left + a.right) / 2;
+    RECT a = shell::WorkAreaFor(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)), s{};
+    if (IsRectEmpty(&a)) a = mi.rcWork;
+    if (!GetWindowRect(h, &s)) return;
+    LONG cx = a.left + (a.right - a.left) / 2;
     RECT t = right ? RECT{ cx, a.top, a.right, a.bottom } : RECT{ a.left, a.top, cx, a.bottom };
-    Apply(h, 1, t, s);
+    Apply(h, t, s);
+}
+
+void encaixe::Tile(HWND h, RECT target) {
+    RECT start{};
+    if (GetWindowRect(h, &start)) Apply(h, target, start);
 }

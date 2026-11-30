@@ -147,6 +147,7 @@ struct App {
     std::wstring launch;    // .lnk, .exe ou shell:AppsFolder\AUMID
     std::wstring name;
     std::wstring exe;       // .exe de destino em minúsculas (casa janelas sem AUMID com o atalho fixo)
+    std::wstring chromeIcon;  // ícone composto que o Chrome fornece para o perfil
     bool pinned = false;
     bool finder = false;    // o Arquivos (sempre o primeiro)
     bool recent = false;    // fechado há pouco (seção de recentes)
@@ -168,6 +169,8 @@ void Relabel();  // nomes dos nossos apps no idioma escolhido (Ajustes > Geral >
 std::wstring OurName(const std::wstring& exe);  // nome de um dos nossos apps no idioma escolhido (caminho ou nome do .exe); vazio: não é nosso
 bool Refresh();                 // relê as janelas; true se algo mudou
 std::wstring IdOfWindow(HWND h);
+std::wstring ExposeId(const std::wstring& id, const std::wstring& exe);
+std::wstring ExposeId(HWND h);
 App* FindById(const std::wstring& id);
 App* OfWindow(HWND h);
 void EnsureIcon(App& a, int px);
@@ -321,6 +324,7 @@ namespace encaixe {  // encaixe.cpp: arrastar a janela até a borda = metade/qua
 void Start();
 void Stop();         // o encaixe do Windows volta como estava
 void Half(HWND h, bool right);  // Win+← / Win+→
+void Tile(HWND h, RECT target);
 }
 namespace memoria {  // memoria.cpp: pressão de memória, soneca de apps (App Nap) e memória descartável, como no Mac
 void Start();
@@ -422,7 +426,8 @@ void Pausar(bool p);  // modo jogo: sem o gancho global do mouse
 void Foreground(HWND h);
 bool Owns(HWND h);  // janela minimizada por "mostrar a mesa" (não vai para o Dock)
 }
-namespace mesas {  // áreas de trabalho virtuais pela interface interna do Explorer (mesas.cpp); false = use os atalhos
+namespace mesas {  // áreas de trabalho virtuais pela interface interna do Explorer (mesas.cpp)
+bool SwitchToWindow(HWND h);
 bool Switch(int index);
 bool Create();
 bool Remove(int index);
@@ -620,8 +625,11 @@ void OpenAppsStack();  // Leopard: a pasta Aplicativos como Pilha em Grade
 void OpenDownloadsStack();  // a pilha Downloads (testes: ShellAbrirPainel 15)
 void ReloadSettings();  // o Ajustes do Sistema mudou tamanho, ampliação...
 void ApplyTheme();      // claro/escuro mudou
-void IconsChanged();    // o pacote de ícones mudou (tema Sequoia/Tahoe): solta os ícones guardados
-void SetFullscreen(bool on);  // app em tela cheia na frente: some
+void IconsChanged(bool repaint = true);    // o pacote de ícones mudou (tema Sequoia/Tahoe): solta os ícones guardados
+void SetFullscreen(bool on, HMONITOR monitor = nullptr);
+bool OnMonitor(HMONITOR monitor);
+int ReservedOn(HMONITOR monitor);
+void StopSecondary();
 RECT MinimizeTarget(HWND h = nullptr);
 RECT AppIconTarget(HWND h);  // tela: o ícone do app dono da janela (vazio se não está no Dock)  // tela: onde a janela minimizada vai parar (h: no ícone do app com dock_minimizar_no_icone)
 void BadgesChanged();   // chegou ou saiu notificação: redesenha os badges vermelhos

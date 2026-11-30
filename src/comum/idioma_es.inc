@@ -1017,6 +1017,7 @@
 { L"Data de Adição", L"Fecha de añadido" },
 { L"Leque", L"Abanico" },
 { L"Grade", L"Cuadrícula" },
+{ L"Todos os monitores", L"Todas las pantallas" },
 { L"Preencher", L"Rellenar" },
 { L"Parte de Cima", L"Parte superior" },
 { L"Parte de Baixo", L"Parte inferior" },

@@ -833,8 +833,8 @@ RECT shell::WorkAreaFor(HMONITOR hm) {
     if (!GetMonitorInfoW(hm, &mi)) return {};
     RECT want = mi.rcMonitor;
     want.top += menubar::ReservedOn(hm);  // secundário sem barra (barra_todos_monitores=0): o topo é das janelas
-    if (hm == dock::MonitorHandle()) {  // o Dock na borda escolhida (Ajustes > Posição na tela)
-        int r = dock::ReservedHeight();
+    if (dock::OnMonitor(hm)) {
+        int r = dock::ReservedOn(hm);
         if (dock::Posicao() == 1) want.left += r;
         else if (dock::Posicao() == 2) want.right -= r;
         else want.bottom -= std::max(r, menubar::ReservedBottom(hm));  // barra embaixo: com o Dock oculto, a altura dela
@@ -882,6 +882,7 @@ static void Restore() {
     encaixe::Stop();
     memoria::Stop();
     barras::Stop();
+    dock::StopSecondary();
     sombras::Stop();
     alertas::Stop();
     progresso::Stop();  // as janelas de progresso do Windows voltam para a tela
@@ -1063,11 +1064,22 @@ static bool IsFullscreen(HWND fg) {
     }
     wchar_t cls[64] = {}; GetClassNameW(fg, cls, 64);
     if (mesa::IsDeskClass(cls) || !wcscmp(cls, L"Shell_TrayWnd")) return false;
-    if (IsZoomed(fg) && (GetWindowLongW(fg, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;  // só maximizada
+    DWORD cloak = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(fg, DWMWA_CLOAKED, &cloak, sizeof(cloak))) && cloak) return false;
+    if (GetPropW(fg, L"MacJanelaAmpliada")) return false;
     MONITORINFO mi{ sizeof(mi) };
-    if (!GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mi)) return false;
-    RECT r; if (!GetWindowRect(fg, &r)) return false;
-    return r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
+    HMONITOR monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    if (!GetMonitorInfoW(monitor, &mi)) return false;
+    RECT r{};
+    POINT origin{};
+    if (!GetClientRect(fg, &r) || !ClientToScreen(fg, &origin)) return false;
+    OffsetRect(&r, origin.x, origin.y);
+    const RECT& screen = mi.rcMonitor;
+    bool coversMonitor = r.left <= screen.left && r.top <= screen.top && r.right >= screen.right && r.bottom >= screen.bottom;
+    if (!coversMonitor) return false;
+    if (!IsZoomed(fg)) return true;
+    RECT usable = shell::WorkAreaFor(monitor);
+    return !IsRectEmpty(&usable) && !EqualRect(&usable, &screen);
 }
 
 // Jogo/vídeo em tela cheia no monitor `mon` (ou o Windows em modo "não incomodar": Direct3D exclusivo,
@@ -1108,7 +1120,7 @@ static void CheckFullscreen() {
         }
         visto = fs ? fg : nullptr;
     }
-    dock::SetFullscreen(locked || (fs && fm == dock::MonitorHandle()));
+    dock::SetFullscreen(locked || fs, locked ? nullptr : fm);
     menubar::SetFullscreen(locked || fs, fm, fs ? fg : nullptr);
     ilha::SetFullscreen(locked);  // a ilha confere sozinha a tela cheia do monitor principal (jogo, vídeo, app)
 }
@@ -1446,7 +1458,7 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (!a) { Log(L"Exposé do app: a janela da frente não é de um app do Dock"); return 0; }
         if (launchpad::IsOpen()) launchpad::Toggle();
         shell::LiberaFrente();  // permite ao Exposé vir para a frente
-        missioncontrol::ToggleApp(a->id, a->name);
+        missioncontrol::ToggleApp(apps::ExposeId(a->id, a->exe), a->name);
         return 0;
     }
     case WM_APP_MACKEY: {

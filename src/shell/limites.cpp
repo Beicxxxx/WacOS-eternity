@@ -87,7 +87,7 @@ void Clamp(HWND h, bool naHora = false) {
     if (vis.top + dy + newH > wa.bottom && resizable) newH = wa.bottom - (vis.top + dy);
     // Dock à esquerda ou à direita (Ajustes > Posição na tela): a mesma conta na horizontal, só do lado dele
     int dx = 0, newW = w;
-    if (dock::Posicao() != 0 && hm == dock::MonitorHandle()) {
+    if (dock::Posicao() != 0 && dock::OnMonitor(hm)) {
         if (dock::Posicao() == 1 && vis.left < wa.left) dx = wa.left - vis.left;
         else if (dock::Posicao() == 2 && vis.right > wa.right) dx = -std::min((int)(vis.right - wa.right), std::max(0, (int)(vis.left - wa.left)));
         // à direita, mais larga que a área: encolhe até o Dock (à esquerda, empurrar para dentro já basta)

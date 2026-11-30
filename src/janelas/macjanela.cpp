@@ -2521,27 +2521,28 @@ LRESULT CALLBACK OwnerProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_P
         return 1;
     }
     if (m == g_msgTile && g_msgTile) {
-        // o Shell encaixou a janela arrastada até a borda (encaixe.cpp). w = l = 0: preencher (o "ampliar");
-        // senão o retângulo visível pedido: l = esquerda/topo, w = direita/baixo (16 bits cada)
+        // Retângulo visível pedido pelo Shell: l = esquerda/topo, w = direita/baixo (16 bits cada).
         RECT s = in->lastStart;  // do arrasto que acabou agora (Win+←/→ não arrasta: o retângulo de agora)
         if (s.right <= s.left || GetTickCount() - in->lastStartAt > 3000) GetWindowRect(h, &s);
-        if (!w && !l) {
-            if (in->custom) { if (!IsZoomed(h)) ShowWindow(h, SW_MAXIMIZE); in->tiled = false; return 1; }
-            if (!in->zoomed) { in->before = s; ToggleZoom(in); in->before = s; }
-            in->tiled = false;
-            return 1;
-        }
+        if (!w && !l) return 0;
         RECT t{ (short)LOWORD(l), (short)HIWORD(l), (short)LOWORD(w), (short)HIWORD(w) };
-        if (!in->tiled && !in->zoomed) in->before = s;
+        if (!in->tiled && !in->zoomed) {
+            if (IsZoomed(h)) {
+                WINDOWPLACEMENT placement{ sizeof(placement) };
+                if (GetWindowPlacement(h, &placement)) s = placement.rcNormalPosition;
+            }
+            in->before = s;
+        }
         if (in->zoomed) { in->zoomed = false; RemovePropW(h, L"MacJanelaAmpliada"); }
         if (IsZoomed(h)) ShowWindow(h, SW_RESTORE);
         int il, it, ir, ib;
         Insets(in, il, it, ir, ib);  // bordas invisíveis ficam para fora, como no ampliar
-        SetWindowPos(h, nullptr, t.left - il, t.top - it, (t.right - t.left) + il + ir, (t.bottom - t.top) + it + ib, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!SetWindowPos(h, nullptr, t.left - il, t.top - it, (t.right - t.left) + il + ir,
+                          (t.bottom - t.top) + it + ib, SWP_NOZORDER | SWP_NOACTIVATE)) return 0;
         {   // tamanho mínimo maior que o quarto: nos cantos de baixo/direita a janela saía da tela (#205); sobe até caber
-            RECT now; GetWindowRect(h, &now);
+            RECT now{};
             MONITORINFO mi{ sizeof(mi) };
-            if (GetMonitorInfoW(MonitorFromRect(&t, MONITOR_DEFAULTTONEAREST), &mi)) {
+            if (GetWindowRect(h, &now) && GetMonitorInfoW(MonitorFromRect(&t, MONITOR_DEFAULTTONEAREST), &mi)) {
                 LONG dx = 0, dy = 0;
                 if (now.bottom - ib > t.bottom && t.bottom >= mi.rcWork.bottom) dy = t.bottom - (now.bottom - ib);
                 if (now.right - ir > t.right && t.right >= mi.rcWork.right) dx = t.right - (now.right - ir);
