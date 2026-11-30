@@ -8,6 +8,7 @@
 //     e de ensino (HKCU\Software\Microsoft\OneDrive\Accounts\*\UserFolder, OneDriveCommercial e "OneDrive - *").
 #include <windows.h>
 #include <shlobj.h>
+#include <appmodel.h>
 #include <string>
 #include <vector>
 
@@ -32,9 +33,12 @@ inline bool SoNaNuvem(DWORD attr) {
                     0x00040000u /*FILE_ATTRIBUTE_RECALL_ON_OPEN*/)) != 0;
 }
 
+enum class Provider { None, OneDrive, ICloud, GoogleDrive };
+
 struct Conta {
     std::wstring rotulo;
     std::wstring caminho;
+    Provider provider = Provider::OneDrive;
 };
 
 inline std::vector<Conta> PastasOneDrive() {
@@ -118,6 +122,67 @@ inline std::vector<Conta> PastasOneDrive() {
     }
 
     return out;
+}
+
+inline bool PastaExiste(const std::wstring& path) {
+    DWORD attr = GetFileAttributesW(path.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+inline std::wstring Perfil() {
+    PWSTR path = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &path)) || !path) return {};
+    std::wstring result(path);
+    CoTaskMemFree(path);
+    return result;
+}
+
+inline std::vector<Conta> PastasICloud() {
+    const std::wstring profile = Perfil();
+    if (profile.empty()) return {};
+    const std::wstring root = profile + L"\\iCloudDrive";
+    if (!PastaExiste(root)) return {};
+
+    // A versão da Microsoft Store não instala iCloudDrive.exe no caminho do cliente clássico.
+    UINT32 count = 0, bufferLength = 0;
+    LONG packageResult = GetPackagesByPackageFamily(L"AppleInc.iCloud_nzyj5cx40ttqa", &count, nullptr,
+                                                     &bufferLength, nullptr);
+    bool installed = packageResult == ERROR_INSUFFICIENT_BUFFER && count > 0;
+    if (!installed) {
+        for (const wchar_t* base : { L"C:\\Program Files\\Common Files\\Apple\\Internet Services\\iCloudDrive.exe",
+                                      L"C:\\Program Files (x86)\\Common Files\\Apple\\Internet Services\\iCloudDrive.exe" }) {
+            if (GetFileAttributesW(base) != INVALID_FILE_ATTRIBUTES) { installed = true; break; }
+        }
+    }
+    return installed ? std::vector<Conta>{ { L"iCloud Drive", root, Provider::ICloud } } : std::vector<Conta>{};
+}
+
+inline std::vector<Conta> PastasGoogleDrive() {
+    // Drive for desktop oferece o modo streaming como unidade e o modo espelho como pasta.
+    HKEY key = nullptr;
+    bool installed = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Google\\DriveFS", 0, KEY_READ, &key) == ERROR_SUCCESS;
+    if (installed) RegCloseKey(key);
+    if (!installed) return {};
+    std::vector<Conta> out;
+    DWORD drives = GetLogicalDrives();
+    for (int d = 0; d < 26; ++d) {
+        if (!(drives & (1u << d))) continue;
+        std::wstring root = std::wstring(1, wchar_t(L'A' + d)) + L":\\";
+        if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
+        wchar_t label[MAX_PATH] = {};
+        if (GetVolumeInformationW(root.c_str(), label, MAX_PATH, nullptr, nullptr, nullptr, nullptr, 0) &&
+            !_wcsicmp(label, L"Google Drive")) out.push_back({ L"Google Drive", root, Provider::GoogleDrive });
+    }
+    return out;
+}
+
+inline std::vector<Conta> PastasNuvem() {
+    std::vector<Conta> result = PastasICloud();
+    auto google = PastasGoogleDrive();
+    result.insert(result.end(), google.begin(), google.end());
+    auto oneDrive = PastasOneDrive();
+    result.insert(result.end(), oneDrive.begin(), oneDrive.end());
+    return result;
 }
 
 }  // namespace nuvem
