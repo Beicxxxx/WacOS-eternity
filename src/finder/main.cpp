@@ -1,4 +1,4 @@
-﻿// Arquivos — gerenciador de arquivos no estilo do Finder (shell próprio, fase 4).
+// Arquivos — gerenciador de arquivos no estilo do Finder (shell próprio, fase 4).
 // Primeira entrega: visão de ícones, barra lateral translúcida, menu de contexto próprio,
 // arrastar e soltar, renomear no lugar. Roda ao lado do Explorer; não registra nada.
 //
@@ -4616,7 +4616,7 @@ static void Render() {
         dc->FillRectangle(D2D1::RectF(Lay::SIDEBAR_W, 0, s.width, s.height), br);
     } else if (g_tahoe) {
         // Tahoe: a janela inteira na cor do conteúdo, com a barra lateral num painel de vidro flutuante
-        // (o desfoque da janela aparece só dentro dele); barras de cima e de baixo sem faixa nem divisa
+        // (o desfoque da janela aparece só dentro dele).
         pal.bar = pal.content;
         D2D1_RECT_F panel = SidePanelRect();
         tahoe::SetPanel(g_hwnd, panel, SidePanelR());
@@ -4694,6 +4694,14 @@ static void Render() {
     if (CoverFlowH() > 0) DrawCoverFlow(dc, br);  // Leopard: o painel de capas em cima da lista
     DrawToolbar(dc, pal, br);
     DrawScrollbar(dc, pal, br);
+    const float pixel = 1.f / g_scale;
+    auto separator = [&](float y) {
+        const float top = std::round(y * g_scale) * pixel - pixel;
+        dc->FillRectangle(D2D1::RectF(Lay::SIDEBAR_W, top, s.width, top + pixel), br);
+    };
+    br->SetColor(g_dark ? D2D1::ColorF(1, 1, 1, 0.13f) : D2D1::ColorF(0, 0, 0, 0.12f));
+    if (g_tahoe || leo) separator(Lay::TOOLBAR_H);
+    separator(s.height - Lay::FOOTER_H);
     DrawRenameField(dc, pal, br);
 
     if (g_pick.on) DrawPicker(dc, pal, br);
