@@ -151,8 +151,8 @@ themes).
   Notification Center widgets) and the **menu bar** (show it on every display or only the main one).
 - **Calendar** with your country's holidays and Monday/Sunday start, **Weather** with any city as your location,
   **Clock** with custom cities and alarms.
-- **12 languages**: English (default), Portuguese, Spanish, French, German, Italian, Japanese, Chinese, Korean,
-  Russian, Polish and Turkish (System Settings > General > Language). Dates follow the language too.
+- **13 languages**: English (default), Portuguese, Spanish, French, German, Italian, Japanese, Chinese, Korean,
+  Russian, Polish, Turkish and Vietnamese (System Settings > General > Language). Dates follow the language too.
 
 ## Siri with AI
 

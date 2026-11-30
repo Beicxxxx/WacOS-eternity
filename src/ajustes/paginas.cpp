@@ -363,7 +363,9 @@ Page Sobre() {
     };
     p.groups.push_back(Plain(head));
     p.groups.push_back(G({ Value(L"Nome", i.computer), Value(L"Processador", i.cpu), Value(L"Memória", i.ram), Value(L"Gráficos", i.gpu) }));
-    p.groups.push_back(G({ Value(L"Windows", i.windows), Value(L"Compilação", i.build) }, L"Sistema"));
+    // Experimental > "Ocultar menções ao Windows" (issue #159): sem a linha do Windows e da compilação
+    if (Setting(L"ocultar_windows", L"0") != L"1")
+        p.groups.push_back(G({ Value(L"Windows", i.windows), Value(L"Compilação", i.build) }, L"Sistema"));
     auto mode = sys::CurrentResolution();
     p.groups.push_back(G({ Button(L"Tela", L"Ajustes de Telas…", [] { int k = SidebarIndexFor(L"telas"); if (k >= 0) { HWND w = Window(); COPYDATASTRUCT cd{ 0x414A5354, 10, (void*)L"telas" }; SendMessageW(w, WM_COPYDATA, 0, (LPARAM)&cd); } },
                                   Fmt(L"%d × %d", mode.w, mode.h)) }, L"Telas"));
@@ -914,7 +916,7 @@ Page Aparencia() {
     acc.clickAt = [](D2D1_POINT_2F pt, D2D1_RECT_F rr) {
         float x = rr.right - 10 - 9 * 22 + 8;
         for (int k = 0; k < 9; k++, x += 22)
-            if (std::fabs(pt.x - x) <= 10 && std::fabs(pt.y - (rr.top + 19)) <= 10) { SetSetting(L"destaque", k == 0 ? L"azul" : ACCENTS[k].first); Rebuild(); }
+            if (std::fabs(pt.x - x) <= 10 && std::fabs(pt.y - (rr.top + 19)) <= 10) { SetSetting(L"destaque", ACCENTS[k].first);  /* multicor fica multicor (issue #240); a cor é o azul */ Rebuild(); }
     };
     Row tema = TemaRow();
     // o Tema fica sempre livre: com "Reduzir transparência" o vidro só fica opaco (como no Mac)
@@ -1230,7 +1232,7 @@ Page AparenciaGolden() {
     color.clickAt = [](D2D1_POINT_2F pt, D2D1_RECT_F rr) {
         for (int k = 0; k < 10; k++) {
             float x = rr.right - 21.75f - (9 - k) * 36.f;
-            if (std::fabs(pt.x - x) <= 15 && std::fabs(pt.y - (rr.top + 21.25f)) <= 15) { SetSetting(L"destaque", k == 0 ? L"azul" : GG_KEYS[k]); Rebuild(); }
+            if (std::fabs(pt.x - x) <= 15 && std::fabs(pt.y - (rr.top + 21.25f)) <= 15) { SetSetting(L"destaque", GG_KEYS[k]);  /* multicor fica multicor (issue #240) */ Rebuild(); }
         }
     };
     Row hl = Popup(L"Cor do realce do texto", { L"Automática", L"Azul", L"Roxo", L"Rosa", L"Vermelho", L"Laranja", L"Amarelo", L"Verde", L"Grafite" },
@@ -1475,6 +1477,30 @@ Page TransparenciaEfeitos() {
         if (sh) PostMessageW(sh, msg, 0, 0);
     });
     redo.enabled = liquid && !reduce;
+    // issues #138 e #140: "Efeitos de transparência" do Windows desligado deixa o desfoque do Windows sólido, e com ele o
+    // vidro fosco do WacOS (Dock, barra, notificações, segundo monitor). Diz isso aqui e liga com um clique.
+    {
+        DWORD v = 1, n = sizeof(v);
+        bool semTransp = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                                      L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS && v == 0;
+        if (semTransp && !reduce) {
+            Row liga = Button(L"\"Efeitos de transparência\" está desligado nas Configurações do Windows (Personalização > Cores). Com ele desligado, o vidro fosco fica sólido.",
+                              L"Ligar", [] {
+                DWORD um = 1;
+                RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                                L"EnableTransparency", REG_DWORD, &um, sizeof(um));
+                DWORD_PTR r = 0;
+                SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet", SMTO_ABORTIFHUNG, 500, &r);
+                Rebuild();
+            });
+            p.groups.push_back(G({ liga }, L"Transparência do Windows"));
+        }
+        // issue #174: a Economia de energia do Windows também desliga o desfoque do Windows (sem mexer no ajuste acima)
+        SYSTEM_POWER_STATUS ps{};
+        if (!semTransp && !reduce && GetSystemPowerStatus(&ps) && ps.SystemStatusFlag == 1)
+            p.groups.push_back(G({ Note(L"A Economia de energia do Windows está ligada e desliga a transparência do Windows: o vidro fosco fica sólido até ela desligar (Configurações do Windows > Sistema > Energia e bateria).") },
+                                 L"Transparência do Windows"));
+    }
     if (liquid && !reduce && leveOn)
         p.groups.push_back(G({ mat, lg, real, Note(L"O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."), refr, redo },
                              L"Vidro", L"Vale para o Dock, a barra de menus, os menus, a Central de Controle, o Spotlight e os painéis do Shell."));
@@ -1557,7 +1583,7 @@ static void SiriBuscaModelos(int prov) {
                 std::wstring atual = Setting(L"siri_modelo", L"");
                 if (_wtoi(Setting(L"siri_provedor", L"0").c_str()) == prov && std::find(l.begin(), l.end(), atual) == l.end()) SetSetting(L"siri_modelo", l[0]);
                 g_siriErro.clear();
-            } else g_siriErro = erro;
+            } else g_siriErro = Tr(erro);  // "sem chave" / "sem conexão" (siri.h) no idioma do WacOS
             g_siriBuscando = 0;
             aj::Rebuild();
         });
@@ -1704,6 +1730,11 @@ Page CentralControle() {
                         [] { auto v = Setting(L"relogio_formato", L"auto"); return v == L"24" ? 1 : v == L"12" ? 2 : 0; },
                         [](int i) { SetSetting(L"relogio_formato", i == 1 ? L"24" : i == 2 ? L"12" : L"auto"); });
     formato.icon = 0xE916; formato.iconColor = C_GRAY;
+    // issues #247 e #264: Celsius ou Fahrenheit (widgets, app Tempo); Automático segue a região do Windows
+    Row temp = Popup(L"Temperatura", { L"Automático", L"Celsius (°C)", L"Fahrenheit (°F)" },
+                     [] { auto v = Setting(L"temperatura", L"auto"); return v == L"c" ? 1 : v == L"f" ? 2 : 0; },
+                     [](int i) { SetSetting(L"temperatura", i == 1 ? L"c" : i == 2 ? L"f" : L"auto"); });
+    temp.icon = 0xE9CA; temp.iconColor = C_GRAY;
     // issue #38: os segundos no relógio da barra
     Row segundos = Toggle(L"Mostrar os segundos", [] { return Setting(L"relogio_segundos", L"0") == L"1"; },
                           [](bool v) { SetSetting(L"relogio_segundos", v ? L"1" : L"0"); });
@@ -1728,6 +1759,11 @@ Page CentralControle() {
                          [](bool v) { SetSetting(L"barra_ocultar", v ? L"1" : L"0"); },
                          L"As janelas usam a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.");
     ocultar.icon = 0xE8A7; ocultar.iconColor = C_GRAY;
+    // issue #179: tira a barra de menus de vez (para usar outra, como a YASB); volta desligando aqui
+    Row desligar = Toggle(L"Desligar a barra de menus", [] { return Setting(L"barra_desligada", L"0") == L"1"; },
+                          [](bool v) { SetSetting(L"barra_desligada", v ? L"1" : L"0"); },
+                          L"A barra de menus não aparece e as janelas usam o topo da tela. Para ela voltar, desligue esta opção aqui (abra o Ajustes pelo Spotlight ou por Win+I).");
+    desligar.icon = 0xE8A7; desligar.iconColor = C_GRAY;
     // issue #53: em tela cheia (fora de jogos) a barra aparece com o ponteiro no topo, como no Mac
     Row telaCheia = Toggle(L"Mostrar a barra de menus em tela cheia", [] { return Setting(L"barra_tela_cheia", L"1") == L"1"; },
                            [](bool v) { SetSetting(L"barra_tela_cheia", v ? L"1" : L"0"); },
@@ -1738,9 +1774,17 @@ Page CentralControle() {
                        [] { std::wstring a = Setting(L"barra_altura", L"padrao"); return a == L"menor" ? 0 : a == L"maior" ? 2 : 1; },
                        [](int i) { SetSetting(L"barra_altura", i == 0 ? L"menor" : i == 2 ? L"maior" : L"padrao"); });
     altura.icon = 0xE8A7; altura.iconColor = C_GRAY;
-    p.groups.push_back(G({ clock, formato, segundos, ocultar, telaCheia, altura, baixo, todos, priv }));
+    // issue #150: o logo do Windows no lugar da maçã, no canto da barra
+    Row logo = Popup(L"Logo da barra de menus", { L"Maçã", L"Windows" },
+                     [] { return Setting(L"logo_barra", L"apple") == L"windows" ? 1 : 0; },
+                     [](int i) { SetSetting(L"logo_barra", i == 1 ? L"windows" : L"apple"); });
+    logo.icon = 0xE782; logo.iconColor = C_GRAY;
+    p.groups.push_back(G({ clock, formato, segundos, temp, desligar, ocultar, telaCheia, altura, logo, baixo, todos, priv }));
     return p;
 }
+
+static float NumSetting(const wchar_t* k, float def) { std::wstring v = Setting(k, L""); return v.empty() ? def : (float)_wtof(v.c_str()); }
+static std::function<void(float)> SetNum(const wchar_t* k) { std::wstring kk = k; return [kk](float v) { SetSetting(kk.c_str(), std::to_wstring((int)std::lround(v))); }; }
 
 // ================= Ilha Dinâmica (issue #8: página própria; antes ficava no fim da Central de Controle)
 Page IlhaDinamica() {
@@ -1767,16 +1811,30 @@ Page IlhaDinamica() {
         ilha.push_back(Toggle(L"Mostrar ao arrastar arquivos", on(L"ilha_arrastar", L"1"), set(L"ilha_arrastar"),
                               L"Arraste um arquivo até o topo da tela e a ilha aparece aberta na Estante, mesmo quando ela não fica à mostra."));
     p.groups.push_back(G(ilha, L"Ilha Dinâmica"));
-    if (Setting(L"ilha", L"0") == L"1")
+    if (Setting(L"ilha", L"0") == L"1") {
+        bool tahoe = Setting(L"liquid_glass", L"0") == L"1";
+        std::vector<Row> fundo = { Toggle(L"Fundo de vidro", on(L"ilha_vidro", L"0"), set(L"ilha_vidro"),
+                                          L"Deixa a ilha com transparência em vidro (Liquid Glass ou fosco), como o Dock e os outros módulos.") };
+        if (Setting(L"ilha_vidro", L"0") == L"1") {
+            static const wchar_t* cores[] = { L"auto", L"clara", L"escura", L"destaque" };
+            Row cor = Popup(L"Cor do vidro", { L"Automática", L"Clara", L"Escura", L"Cor de destaque" },
+                            [] { std::wstring v = Setting(L"ilha_cor", L"auto"); for (int i = 0; i < 4; i++) if (v == cores[i]) return i; return 0; },
+                            [](int i) { SetSetting(L"ilha_cor", cores[std::clamp(i, 0, 3)]); });
+            float opacDef = tahoe ? 39.f : 45.f;
+            Row opac = Slider(L"Opacidade do vidro", 0, 100, [opacDef] { return NumSetting(L"ilha_opacidade", opacDef); }, SetNum(L"ilha_opacidade"), L"Transparente", L"Sólido");
+            opac.hasDef = true; opac.def = opacDef;
+            fundo.push_back(cor);
+            fundo.push_back(opac);
+        }
+        p.groups.push_back(G(fundo, L"Fundo"));
         p.groups.push_back(G({ Note(L"Na ilha também ficam a bolinha laranja (microfone) ou verde (câmera) em uso, o timer (aba Timer: pausar, parar, ±1 minuto) e o histórico do que você copiou (aba Transferência).") }));
+    }
     return p;
 }
 
 // ================= Personalizar o Dock / a Mesa (pedido de 20/11/2026, na linha do MyDockFinder)
 // O Shell lê cada chave (dock.cpp ReadSettings, mesa.cpp LerMedidas, widgets.cpp SettingsChanged) assim que o
 // ajustes.txt muda. Chave vazia = o padrão medido do Mac em cada tema.
-static float NumSetting(const wchar_t* k, float def) { std::wstring v = Setting(k, L""); return v.empty() ? def : (float)_wtof(v.c_str()); }
-static std::function<void(float)> SetNum(const wchar_t* k) { std::wstring kk = k; return [kk](float v) { SetSetting(kk.c_str(), std::to_wstring((int)std::lround(v))); }; }
 static Row Flag(const std::wstring& label, const wchar_t* k, const wchar_t* def, const std::wstring& detail = L"") {
     std::wstring kk = k, dd = def;
     return Toggle(label, [kk, dd] { return Setting(kk.c_str(), dd.c_str()) != L"0"; }, [kk](bool on) { SetSetting(kk.c_str(), on ? L"1" : L"0"); }, detail);
@@ -1900,9 +1958,10 @@ Page MesaDock() {
                        [monDev](int i) { SetSetting(L"dock_monitor", monDev[std::clamp(i, 0, (int)monDev.size() - 1)]); });
     monRow.enabled = monDev.size() > 1;
     // Inteligente: só esconde quando uma janela encosta no Dock (pedido de um usuário no Reddit)
-    Row hide = Popup(L"Ocultar o Dock", { L"Nunca", L"Automaticamente", L"Quando uma janela encostar nele" },
-                     [] { std::wstring v = Setting(L"ocultar", L"0"); return v == L"1" ? 1 : v == L"inteligente" ? 2 : 0; },
-                     [](int i) { SetSetting(L"ocultar", i == 1 ? L"1" : i == 2 ? L"inteligente" : L"0"); });
+    // issue #179: "Desligado" tira o Dock de vez (para usar outro, como o MyDockFinder), sem reservar espaço
+    Row hide = Popup(L"Ocultar o Dock", { L"Nunca", L"Automaticamente", L"Quando uma janela encostar nele", L"Desligado (nunca aparece)" },
+                     [] { std::wstring v = Setting(L"ocultar", L"0"); return v == L"1" ? 1 : v == L"inteligente" ? 2 : v == L"desligado" ? 3 : 0; },
+                     [](int i) { SetSetting(L"ocultar", i == 1 ? L"1" : i == 2 ? L"inteligente" : i == 3 ? L"desligado" : L"0"); });
     // issue #8 (macOS: "Minimizar janelas no ícone do aplicativo"): a janela minimizada vai para o ícone do app, sem a
     // miniatura entre Downloads e a Lixeira; clicar no ícone traz de volta
     Row minIcon = Toggle(L"Minimizar janelas no ícone do aplicativo", flag(L"dock_minimizar_no_icone", L"0"), setFlag(L"dock_minimizar_no_icone"));
@@ -2041,7 +2100,7 @@ Page Telas() {
     if (rates.size() > 1) {
         std::vector<std::wstring> ol;
         int cr = sys::RefreshRate(), ci = 0;
-        for (int k = 0; k < (int)rates.size(); k++) { ol.push_back(std::to_wstring(rates[k]) + L" Hertz"); if (rates[k] == cr) ci = k; }
+        for (int k = 0; k < (int)rates.size(); k++) { ol.push_back(std::to_wstring(rates[k]) + Tr(L" Hertz")); if (rates[k] == cr) ci = k; }
         p.groups.push_back(G({ Popup(L"Taxa de atualização", ol, [ci] { return ci; }, [rates](int k) { sys::SetRefreshRate(rates[k]); }) }));
     }
     p.groups.push_back(G({ Link(L"Escala", [] { OpenUri(L"ms-settings:display"); }, 0, 0, [] { return Fmt(L"%d%%", (int)std::lround(sys::ScaleFactor() * 100)); }) }));
@@ -2636,7 +2695,55 @@ Page Experimental() {
     p.groups.push_back(G({ tit, propria }, L"Janelas"));
     Row shellWin = Toggle(L"Abrir no lugar da área de trabalho do Windows", [] { return ShellDoWindows(); }, [](bool on) { SetShellDoWindows(on); Rebuild(); },
                           L"O WacOS abre já no login, sem a área de trabalho do Windows piscar antes. Vale no próximo login.");
-    p.groups.push_back(G({ shellWin }, L"Sistema"));
+    // Issue #159: esconde o nome do Windows no Sobre deste Mac (Ajustes e a janela "Sobre Este Mac")
+    Row semWin = Toggle(L"Ocultar menções ao Windows", [] { return Setting(L"ocultar_windows", L"0") == L"1"; },
+                        [](bool v) { SetSetting(L"ocultar_windows", v ? L"1" : L"0"); Rebuild(); },
+                        L"Tira a versão e a compilação do Windows do Sobre. Reabra a janela \"Sobre Este Mac\" para ver a mudança.");
+    p.groups.push_back(G({ shellWin, semWin }, L"Sistema"));
+    // BETA-TEST (27/11/2026): trocar para a edição em Rust pelo WacOSTroca (feito na edição Rust: --para-rust troca a
+    // tarefa do login, reaponta o Abrir/Salvar e abre o Shell em Rust; sem ele subir bem em 90 s, ou com duas quedas em
+    // 10 min, volta sozinho). Aqui o estado é sempre "desligado": com o beta ligado, quem roda é o Ajustes do Rust.
+    {
+        Row beta = Toggle(L"Usar a edição em Rust", [] { return false; }, [](bool on) {
+            if (!on) return;
+            int r = MessageBoxW(GetActiveWindow(),
+                Tr(L"O WacOS vai fechar e a versão nova, em Rust, abre no lugar dele, com os mesmos ajustes. Ela também passa a abrir no login. Para voltar, desligue esta opção nos Ajustes dela."),
+                Tr(L"Trocar para o WacOS em Rust?"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
+            if (r != IDOK) { Rebuild(); return; }
+            wchar_t loc[MAX_PATH] = {};
+            GetEnvironmentVariableW(L"LOCALAPPDATA", loc, MAX_PATH);
+            std::wstring rust = std::wstring(loc) + L"\\Programs\\WacOS-Rust\\bin\\WacOSTroca.exe";
+            std::wstring cmd = GetFileAttributesW(rust.c_str()) != INVALID_FILE_ATTRIBUTES
+                ? L"\"" + rust + L"\" --para-rust"
+                : L"\"" + BinDir() + L"\\WacOSTroca.exe\" --instalar --para-rust";  // ainda não instalada: baixa da release
+            STARTUPINFOW si{ sizeof(si) }; PROCESS_INFORMATION pi{};
+            if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess);  // solto: o Ajustes pode fechar
+            }
+            Rebuild();
+        }, L"Versão nova do WacOS, reescrita em Rust: mais leve e em teste. Se ela não abrir direito, ou fechar sozinha duas vezes em 10 minutos, o WacOS de sempre volta sozinho.");
+        std::vector<Row> linhas{ beta };
+        // por que voltou sozinho da última vez (WacOSTroca grava ultima_volta= no %APPDATA%\Shell\beta.txt)
+        PWSTR ad = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &ad))) {
+            std::wstring f = std::wstring(ad) + L"\\Shell\\beta.txt";
+            CoTaskMemFree(ad);
+            FILE* fp = nullptr;
+            if (!_wfopen_s(&fp, f.c_str(), L"r, ccs=UTF-8") && fp) {
+                wchar_t line[512];
+                while (fgetws(line, 512, fp)) {
+                    std::wstring s = line;
+                    while (!s.empty() && iswspace(s.back())) s.pop_back();
+                    if (s.rfind(L"ultima_volta=", 0) != 0) continue;
+                    std::wstring m = s.substr(13);
+                    if (!m.empty() && m != L"pedido do usuário")
+                        linhas.push_back(Note(std::wstring(Tr(L"Da última vez, o WacOS voltou sozinho para a versão de sempre:")) + L" " + Tr(m.c_str()) + L"."));
+                }
+                fclose(fp);
+            }
+        }
+        p.groups.push_back(G(linhas, L"BETA-TEST"));
+    }
     return p;
 }
 

@@ -122,8 +122,9 @@ static std::wstring AumidOfWindow(HWND h) {
 }
 
 // Os nossos apps aparecem só com o nome do app (como no Mac), na língua escolhida, nunca "Sequoia ...".
-// Vazio: não é um dos nossos.
-static std::wstring OurName(const std::wstring& exe) {
+// Vazio: não é um dos nossos. Todos os apps do pacote: antes só os 7 primeiros, e os outros (Relógio, Clima...)
+// apareciam na barra de menus com a descrição em inglês do .exe em qualquer idioma. O Launchpad usa o mesmo.
+std::wstring apps::OurName(const std::wstring& exe) {
     std::wstring f = Lower(exe.substr(exe.find_last_of(L'\\') + 1));
     struct N { const wchar_t* exe; const wchar_t* pt; const wchar_t* en; };
     static const N names[] = {
@@ -134,10 +135,23 @@ static std::wstring OurName(const std::wstring& exe) {
         { L"wacoscalculator.exe", L"Calculadora", L"Calculator" },
         { L"wacosnotes.exe", L"Notas", L"Notes" },
         { L"wacosscreenshot.exe", L"Captura de Tela", L"Screenshot" },
+        { L"wacospreview.exe", L"Pré-Visualização", L"Preview" },
+        { L"wacosreminders.exe", L"Lembretes", L"Reminders" },
+        { L"wacoscalendar.exe", L"Calendário", L"Calendar" },
+        { L"wacostextedit.exe", L"TextEdit", L"TextEdit" },
+        { L"wacosclock.exe", L"Relógio", L"Clock" },
+        { L"wacosweather.exe", L"Clima", L"Weather" },
+        { L"wacoscontacts.exe", L"Contatos", L"Contacts" },
+        { L"wacosphotos.exe", L"Fotos", L"Photos" },
+        { L"wacostimemachine.exe", L"Time Machine", L"Time Machine" },
+        { L"wacosmusic.exe", L"Música", L"Music" },
+        { L"wacosquicktime.exe", L"QuickTime Player", L"QuickTime Player" },
+        { L"wacosforcequit.exe", L"Forçar Encerrar Aplicativos", L"Force Quit Applications" },
     };
     for (auto& n : names) if (f == n.exe) return TrPick(n.pt, n.en);
     return L"";
 }
+using apps::OurName;
 
 void apps::Relabel() {
     for (auto& a : list) {
@@ -756,13 +770,18 @@ static std::wstring PackIconFor(const App& a) {
         { L"windowsterminal", L"terminal" }, { L"wt", L"terminal" }, { L"taskmgr", L"activitymonitor" }, { L"monitoratividade", L"activitymonitor" }, { L"monitordeatividade", L"activitymonitor" }, { L"notas", L"notes" }, { L"sequoiacalculator", L"calculator" }, { L"sequoiaterminal", L"terminal" }, { L"sequoiaactivitymonitor", L"activitymonitor" }, { L"sequoianotes", L"notes" }, { L"sequoiasettings", L"settings" }, { L"systemsettings", L"settings" }, { L"ajustes", L"settings" }, { L"ajustesdosistema", L"settings" },
         { L"mbam", L"malwarebytes" }, { L"steamwebhelper", L"steam" }, { L"ms-teams", L"teams" }, { L"olk", L"outlook" },
         { L"photoshop", L"photoshop" }, { L"illustrator", L"illustrator" }, { L"sublime_text", L"sublimetext" },
+        { L"quicktime", L"quicktimeplayer" },
     };
     std::wstring exeBase = a.exe.substr(a.exe.find_last_of(L'\\') + 1);
     if (exeBase.size() > 4) exeBase.resize(exeBase.size() - 4);
     // issue #84: navegadores feitos sobre o Chromium (Helium, Chromium, Ungoogled...) também se chamam chrome.exe e
     // ganhavam o ícone do Google Chrome. O chrome.exe só vale como Chrome dentro de uma pasta do Google.
     if (Norm(exeBase) == L"chrome" && Lower(a.exe).find(L"\\google\\") == std::wstring::npos) exeBase.clear();
-    for (const std::wstring& k : { Norm(a.name), Norm(exeBase) }) {
+    // os nossos apps (WacOS<App>.exe): o nome vem na língua do WacOS ("Danh bạ", "Lembretes"), que não é o nome do
+    // arquivo do ícone; sem o "WacOS" o nome do .exe é o nome em inglês (WacOSContacts -> Contacts.png)
+    std::wstring nossa = Norm(exeBase);
+    nossa = nossa.rfind(L"wacos", 0) == 0 ? nossa.substr(5) : L"";
+    for (const std::wstring& k : { Norm(a.name), Norm(exeBase), nossa }) {
         if (k.empty()) continue;
         auto it = pack.find(k);
         if (it != pack.end()) return it->second;
@@ -1073,6 +1092,7 @@ static void LaunchNow(App a, const std::wstring& args);
 void apps::Launch(App& a, const std::wstring& args) {
     a.launchedAt = a.abertoEm = GetTickCount();
     AllowSetForegroundWindow(ASFW_ANY);  // o app aberto pela thread vem para a frente
+    EsperaAbrir();
     std::thread([c = a, args] {
         HRESULT ci = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         LaunchNow(c, args);
@@ -1115,6 +1135,42 @@ static void ForceForeground(HWND h) {
     // o clique foi para o nosso processo, então costuma funcionar; senão, o truque do Alt
     shell::LiberaFrente();
     SetForegroundWindow(h);
+}
+
+// apps::EsperaAbrir (issues #268 e #254)
+static ULONGLONG g_abrindo;        // quando um app foi aberto (0 = nada esperando)
+static HWND g_abriu;               // a janela que apareceu
+static ULONGLONG g_abriuEm;
+static HWINEVENTHOOK g_abrindoEv;
+static void CALLBACK VigiaAbriu(HWND, UINT, UINT_PTR id, DWORD) {
+    HWND h = g_abriu;
+    bool clicou = GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0;
+    if (!h || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || clicou || GetTickCount64() - g_abriuEm > 1500) { KillTimer(nullptr, id); g_abriu = nullptr; return; }
+    HWND fg = GetForegroundWindow();
+    DWORD pa = 0, pf = 0;
+    GetWindowThreadProcessId(h, &pa);
+    if (fg) GetWindowThreadProcessId(fg, &pf);
+    if (fg == h || pf == pa) return;  // na frente (ou outra janela dele, como a principal depois da de abertura)
+    if (fg && shell::Nossa(fg) && GetAncestor(fg, GA_ROOT) == fg && IsWindowVisible(fg)) {
+        wchar_t c[64] = {}; GetClassNameW(fg, c, 64);
+        if (wcsncmp(c, L"ShellSpotlight", 14)) return;  // um painel nosso aberto depois (menu, Launchpad): fica
+    }
+    wchar_t c[64] = {}; if (fg) GetClassNameW(fg, c, 64);
+    Log(L"apps: o app aberto foi para trás (frente: %ls); trazendo de volta", c);
+    KillTimer(nullptr, id); g_abriu = nullptr;
+    shell::TrazPraFrente(h);
+}
+static void CALLBACK AbriuJanela(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD) {
+    if (obj != OBJID_WINDOW || !h || !g_abrindo) return;
+    if (GetTickCount64() - g_abrindo > 8000) { g_abrindo = 0; return; }
+    if (GetAncestor(h, GA_ROOT) != h || shell::Nossa(h) || !IsTaskbarWindow(h)) return;
+    g_abrindo = 0;
+    g_abriu = h; g_abriuEm = GetTickCount64();
+    SetTimer(nullptr, 0, 100, VigiaAbriu);
+}
+void apps::EsperaAbrir() {
+    g_abrindo = GetTickCount64();
+    if (!g_abrindoEv) g_abrindoEv = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, AbriuJanela, 0, 0, WINEVENT_OUTOFCONTEXT | shell::SemProprio());
 }
 
 // Ocultar: por baixo é minimizar (o Windows não deixa esconder janela de outro programa com segurança),

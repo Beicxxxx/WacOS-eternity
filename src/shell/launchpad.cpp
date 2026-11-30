@@ -32,6 +32,7 @@ static ID2D1Bitmap* StyledBitmap(ID2D1RenderTarget* rt, UINT w, UINT h, const st
 #include <thread>
 #include "../comum/idioma.h"
 #include "../menu/context_menu.h"
+#include "installed_apps.h"
 
 namespace {
 
@@ -42,6 +43,7 @@ struct LApp {
     UINT w = 0, h = 0;
     std::vector<BYTE> px;
     bool mac = false;             // ícone do pacote do Sequoia
+    bool proprio = false;         // app nosso sem atalho no Menu Iniciar: parsing é o caminho do exe (issue #174)
     ID2D1Bitmap* bmp = nullptr;
 };
 std::wstring NomeDe(const LApp& a) {
@@ -193,6 +195,36 @@ void Loader() {
         }
         folder->Release();
     }
+    // issue #174: rodando direto do zip (sem o WacOSSetup) não há atalhos no Menu Iniciar e os nossos apps sumiam do
+    // Launchpad. Os que faltam entram pelo exe da pasta do Shell.
+    {
+        wchar_t me[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, me, MAX_PATH);
+        std::wstring dir = me;
+        dir = dir.substr(0, dir.find_last_of(L'\\') + 1);
+        static const wchar_t* nossos[][2] = {
+            { L"WacOSFinder", L"Finder" }, { L"WacOSSettings", L"System Settings" }, { L"WacOSActivityMonitor", L"Activity Monitor" },
+            { L"WacOSTerminal", L"Terminal" }, { L"WacOSCalculator", L"Calculator" }, { L"WacOSNotes", L"Notes" },
+            { L"WacOSScreenshot", L"Screenshot" }, { L"WacOSPreview", L"Preview" }, { L"WacOSReminders", L"Reminders" },
+            { L"WacOSCalendar", L"Calendar" }, { L"WacOSTextEdit", L"TextEdit" }, { L"WacOSClock", L"Clock" },
+            { L"WacOSWeather", L"Weather" }, { L"WacOSContacts", L"Contacts" }, { L"WacOSPhotos", L"Photos" },
+            { L"WacOSTimeMachine", L"Time Machine" }, { L"WacOSMusic", L"Music" }, { L"WacOSQuickTime", L"QuickTime Player" } };
+        for (auto& n : nossos) {
+            std::wstring exe = dir + n[0] + L".exe", low = std::wstring(n[0]) + L".exe";
+            for (auto& c : low) c = towlower(c);
+            if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+            bool tem = false;
+            for (auto& a : found) {
+                std::wstring p = a.parsing;
+                for (auto& c : p) c = towlower(c);
+                if (p.size() >= low.size() && !p.compare(p.size() - low.size(), low.size(), low)) { tem = true; break; }
+            }
+            if (!tem) {  // o nome no idioma do WacOS (antes ficava o inglês da tabela em qualquer idioma)
+                LApp a; std::wstring nome = apps::OurName(exe);
+                a.name = nome.empty() ? n[1] : nome; a.parsing = exe; a.proprio = true; found.push_back(std::move(a));
+            }
+        }
+    }
     std::sort(found.begin(), found.end(), [](const LApp& a, const LApp& b) { return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; });
     found.erase(std::unique(found.begin(), found.end(), [](const LApp& a, const LApp& b) { return !_wcsicmp(a.name.c_str(), b.name.c_str()); }), found.end());
     int px = 256;
@@ -277,13 +309,17 @@ int CategoryOf(const std::wstring& name) {
     return NCATS - 1;  // Outros
 }
 
+// a categoria de um app da lista: os nossos (proprio) têm o nome no idioma do WacOS, que as palavras acima não
+// conhecem; o caminho do exe (WacOSCalculator, WacOSClock...) leva junto o nome em inglês
+int CatOf(const LApp& a) { return CategoryOf(a.proprio ? a.name + L" " + a.parsing : a.name); }
+
 void Filter() {
     g_view.clear();
     std::wstring q = g_query;
     for (auto& c : q) c = towlower(c);
     bool cats = liquid::On() && g_cat > 0;
     for (int i = 0; i < (int)g_all.size(); i++) {
-        if (cats && CategoryOf(g_all[i].name) != g_cat) continue;
+        if (cats && CatOf(g_all[i]) != g_cat) continue;
         if (launchpad::Escondido(g_all[i].name, g_all[i].parsing)) continue;  // tirado (modo tremendo, botão direito) ou do sistema
         if (!q.empty()) {
             std::wstring n = g_all[i].name;
@@ -441,7 +477,7 @@ std::vector<std::pair<std::wstring, std::vector<int>>> ApSections() {
     if (!sugg.empty()) out.push_back({ Tr(L"Sugestões"), sugg });
     for (int k = 1; k < NCATS; k++) {
         std::vector<int> v;
-        for (int i : g_view) if (CategoryOf(g_all[i].name) == k) v.push_back(i);
+        for (int i : g_view) if (CatOf(g_all[i]) == k) v.push_back(i);
         if (!v.empty()) out.push_back({ Tr(CATS[k]), v });
     }
     return out;
@@ -772,6 +808,12 @@ void Close() {
 
 void Launch(int i) {
     if (i < 0 || i >= (int)g_all.size()) return;
+    if (g_all[i].proprio) {  // app nosso sem atalho: o exe direto
+        ShellExecuteW(nullptr, L"open", g_all[i].parsing.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        Log(L"launchpad: abrindo %ls", g_all[i].name.c_str());
+        Close();
+        return;
+    }
     std::wstring target = L"shell:AppsFolder\\" + g_all[i].parsing;
     if (shell::OpenCalculator(target)) { Close(); return; }  // a Calculadora do Windows: abre a nossa
     if (apps::LaunchNoOcclusion(target)) { Close(); return; }  // Chrome, Discord...: miniatura viva no Mission Control
@@ -974,14 +1016,16 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                                           { Tr(L"Alterar Ícone…"), 3, false, false, false, L"", {}, 0xEB9F } };
         if (apps::HasCustomIcon(name, exe)) extra.push_back({ Tr(L"Restaurar Ícone Original"), 4, false, false, false, L"", {}, 0xE7A7 });
         extra.push_back({ Tr(L"Renomear…"), 5, false, false, false, L"", {}, 0xE8AC });  // pedido no Discord
+        extra.push_back({ installed_apps::MenuLabel(), 6, false, false, false, L"", {}, 0xE74D });
         ctxmenu::ExtraNext(extra);
-        auto res = ctxmenu::Show(h, sp, L"shell:AppsFolder", { path }, GetKeyState(VK_SHIFT) < 0);
+        auto res = ctxmenu::Show(h, sp, L"shell:AppsFolder", { path }, GetKeyState(VK_SHIFT) < 0, true);
         ctxmenu::ExtraNext({});
         Log(L"launchpad: menu de %ls%ls", name.c_str(), res.chosen ? L" (comando escolhido)" : L"");
         if (res.extra == 2) { launchpad::Ocultar(name); { std::lock_guard<std::mutex> lk(g_mu); Filter(); } Paint(); return 0; }
         if (res.extra == 3) { Close(); apps::ChooseIcon(name, exe); return 0; }  // o Launchpad cobre a tela: fecha antes da janela de Abrir
         if (res.extra == 4) { apps::RestoreIcon(name, exe); return 0; }
         if (res.extra == 5) { Close(); apps::Renomear(name, exe); return 0; }
+        if (res.extra == 6 || res.verb == L"uninstall") { Close(); installed_apps::Open(name); return 0; }
         if (res.chosen) Close();
         return 0;
     }

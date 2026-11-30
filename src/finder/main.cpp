@@ -6,6 +6,7 @@
 
 #include "finder.h"
 #include "../comum/fonte_cjk.h" // a reserva para coreano, japonês e chinês
+#include "../comum/nuvem.h"
 #include <d2d1effects.h>  // Leopard: a perspectiva 3D do Cover Flow
 #pragma comment(lib, "dxguid.lib")
 #include <windowsx.h>
@@ -327,7 +328,7 @@ static D2D1_RECT_F Inflate(D2D1_RECT_F r, float d) { return { r.left - d, r.top 
 // Visões, ordem e grupos
 
 enum class View { Icons, List, Columns, Gallery };
-enum SortCol { SORT_NAME, SORT_SIZE, SORT_KIND, SORT_DATE, SORT_CREATED };
+enum SortCol { SORT_NAME, SORT_SIZE, SORT_KIND, SORT_DATE, SORT_CREATED, SORT_LETTER };  // SORT_LETTER: só em "Este Computador"
 enum GroupBy { GROUP_NONE, GROUP_KIND, GROUP_DATE, GROUP_SIZE, GROUP_ADDED };
 
 static View g_view = View::Icons;
@@ -414,6 +415,7 @@ static bool g_pathBar = false;  // barra de caminho embaixo: desligada, como no 
 // Alt segurado revela a barra por um instante (Option no Mac, issue #152); SyncFooterH refaz a altura do rodapé.
 static bool g_altPath = false;
 static bool PathBarOn() { return g_pathBar || g_altPath; }
+static bool g_enterAbre = false;  // issue #302: Enter abre o item, F2 renomeia (como no Explorador); padrão: Enter renomeia, como no Mac
 static void SyncFooterH() { Lay::FOOTER_H = Lay::STATUS_H + (PathBarOn() ? Lay::PATH_H : 0); }
 static void AltPathDown() {
     if (g_altPath || g_pathBar || g_renameIdx >= 0) return;
@@ -518,6 +520,9 @@ static void SortItems() {
         }
         int c = 0;
         switch (g_sortCol) {
+        case SORT_LETTER:
+            if (g_tagView == VIEW_COMPUTER) { c = towupper(a.path[0]) - towupper(b.path[0]); break; }
+            [[fallthrough]];  // fora de "Este Computador" a ordem por letra vira a por nome
         case SORT_NAME:
             if (a.dir != b.dir && g_groupBy == GROUP_NONE) return a.dir;  // pastas primeiro (hábito do Windows)
             c = StrCmpLogicalW(a.label.c_str(), b.label.c_str());
@@ -1877,6 +1882,13 @@ DropSpot DropSpotAt(POINT px) {
         if (g_ownDrag && g_items[i].sel) return d;  // pasta sobre ela mesma
         d.kind = DropSpot::FOLDER; d.path = g_items[i].path; d.item = i;
         return d;
+    }
+    // issue #208: arquivos soltos sobre um programa ou script abrem nele (como no Explorador): o alvo de soltar do
+    // próprio Windows para o arquivo cuida disso (passa os caminhos como argumentos)
+    if (i >= 0 && !g_items[i].sel) {
+        const wchar_t* ext = PathFindExtensionW(g_items[i].path.c_str());
+        for (const wchar_t* e : { L".exe", L".bat", L".cmd", L".com", L".lnk", L".ps1", L".vbs", L".js", L".py" })
+            if (!_wcsicmp(ext, e)) { d.kind = DropSpot::FOLDER; d.path = g_items[i].path; d.item = i; d.programa = true; return d; }
     }
     if (!g_ownDrag && !g_folder.empty()) { d.kind = DropSpot::FOLDER; d.path = g_folder; }  // na própria pasta de origem não faz nada
     return d;
@@ -4510,7 +4522,7 @@ static void DrawGoTo(ID2D1DeviceContext* dc, const Palette& pal, ID2D1SolidColor
     }
     for (int k = 4; k >= 1; k--) {  // sombra
         br->SetColor(D2D1::ColorF(0, 0, 0, g_dark ? 0.10f : 0.05f));
-        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left - k * 1.5f, r.top - k + 4, r.right + k * 1.5f, r.bottom + k * 2.5f), 16 + k, 16 + k), br);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left - k * 1.5f, r.top - k + 4, r.right + k * 1.5f, r.bottom + k * 2.5f), 16.0f + k, 16.0f + k), br);
     }
     br->SetColor(g_dark ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 1) : D2D1::ColorF(0.98f, 0.98f, 0.98f, 1));
     dc->FillRoundedRectangle(D2D1::RoundedRect(r, 16, 16), br);
@@ -4989,6 +5001,7 @@ static void MakeAlias(const std::vector<std::wstring>& paths) {
 }
 
 static void Resort();
+static const wchar_t* SortName(SortCol c);
 
 static void ShowMacMenu(POINT screen, const std::wstring& folder, const std::vector<std::wstring>& paths) {
     using Item = ctxmenu::Item;
@@ -5095,8 +5108,9 @@ static void ShowMacMenu(POINT screen, const std::wstring& folder, const std::vec
         items.push_back(paste);
         items.push_back(sep);
         Item sort = I(Tr(L"Ordenar Por"), 0, L"", 0xE8CB);
-        const wchar_t* names[] = { Tr(L"Nome"), Tr(L"Tamanho"), Tr(L"Tipo"), Tr(L"Data de Modificação"), Tr(L"Data de Criação") };
-        for (int k = 0; k <= (int)SORT_CREATED; k++) { Item it = I(names[k], M_SORT0 + k); it.checked = g_sortCol == k; sort.sub.push_back(it); }
+        const wchar_t* names[] = { Tr(L"Nome"), Tr(L"Tamanho"), Tr(L"Tipo"), Tr(L"Data de Modificação"), Tr(L"Data de Criação"), Tr(L"Letra da Unidade") };
+        int lastSort = g_tagView == VIEW_COMPUTER ? (int)SORT_LETTER : (int)SORT_CREATED;
+        for (int k = 0; k <= lastSort; k++) { Item it = I(names[k], M_SORT0 + k); it.checked = g_sortCol == k; sort.sub.push_back(it); }
         items.push_back(sort);
         items.push_back(I(Tr(L"Mostrar Opções de Visualização"), M_VIEWOPTS, L"", 0xE713));
         { Item hid = I(Tr(L"Mostrar Arquivos Ocultos"), M_HIDDEN, L"Ctrl+Shift+.", 0xE7B3); hid.checked = g_showHidden; items.push_back(hid); }
@@ -5126,9 +5140,9 @@ static void ShowMacMenu(POINT screen, const std::wstring& folder, const std::vec
         for (auto& e : g_items) if (e.sel && !(e.tags & (1u << (id - M_TAG0)))) all = false;
         SetTag(paths, id - M_TAG0, !all);
     }
-    if (id >= M_SORT0 && id <= M_SORT0 + (int)SORT_CREATED) {
+    if (id >= M_SORT0 && id <= M_SORT0 + (int)SORT_LETTER) {
         int k = id - M_SORT0;
-        if (k == g_sortCol) g_sortAsc = !g_sortAsc; else { g_sortCol = (SortCol)k; g_sortAsc = k == SORT_NAME || k == SORT_KIND; }
+        if (k == g_sortCol) g_sortAsc = !g_sortAsc; else { g_sortCol = (SortCol)k; g_sortAsc = k == SORT_NAME || k == SORT_KIND || k == SORT_LETTER; }
         Resort();
     }
     switch (id) {
@@ -5251,6 +5265,20 @@ static void ShowContextMenu(POINT screen, bool keyboard, bool keepPoint = false)
         else if (id == 10) EmptyTrash();
         else if (id == 11) { g_sortCol = SORT_DATE; g_sortAsc = false; Resort(); }
         RefreshTagView();
+        return;
+    }
+    if (folder.empty() && paths.empty() && g_tagView == VIEW_COMPUTER) {  // Este Computador, no fundo: só a ordem
+        Render();
+        using ctxmenu::Item;
+        Item sort; sort.label = Tr(L"Ordenar Por");
+        for (int k = SORT_NAME; k <= SORT_LETTER; k++) { Item it; it.label = SortName((SortCol)k); it.id = 100 + k; it.checked = g_sortCol == k; sort.sub.push_back(it); }
+        int id = ctxmenu::ShowItems(g_hwnd, screen, { sort });
+        if (id >= 100 && id <= 100 + (int)SORT_LETTER) {
+            SortCol k = (SortCol)(id - 100);
+            if (k == g_sortCol) g_sortAsc = !g_sortAsc;  // de novo na mesma coluna: inverte (como no menu das pastas)
+            else { g_sortCol = k; g_sortAsc = k == SORT_NAME || k == SORT_KIND || k == SORT_LETTER; }
+            Resort();
+        }
         return;
     }
     if (folder.empty()) {  // visão de etiqueta: sem menu de fundo; itens de uma pasta só
@@ -5426,6 +5454,7 @@ static void SaveOptions() {
     if (g_sideWidthSet) fwprintf(f, L"larguraLateral=%g\n", Lay::SIDEBAR_W);
     if (ColLay::COL_W != 230) fwprintf(f, L"larguraColuna=%g\n", ColLay::COL_W);
     fwprintf(f, L"ocultos=%d\n", g_showHidden ? 1 : 0);
+    fwprintf(f, L"enterAbre=%d\n", g_enterAbre ? 1 : 0);
     fwprintf(f, L"lateralNuvem=%d\nlateralLocais=%d\nlateralEtiquetas=%d\n", g_sideCloud, g_sideDrives, g_sideTags);
     if (g_groupDl >= 0) fwprintf(f, L"grupoDownloads=%d\n", g_groupDl);
     if (g_hwnd && !g_reserva && !g_pick.on && IsWindowVisible(g_hwnd)) {
@@ -5453,7 +5482,7 @@ static void LoadOptions() {
         if (k == L"janelaEscolher") { RECT r{}; if (swscanf_s(eq + 1, L"%ld %ld %ld %ld", &r.left, &r.top, &r.right, &r.bottom) == 4) g_pickWin = r; continue; }
         if (k == L"visaoEscolher") { g_pickView = std::clamp((int)v, 0, 3); continue; }
         if (k == L"visao") g_view = g_defaultView = (View)std::clamp((int)v, 0, 3);
-        else if (k == L"ordem") g_sortCol = (SortCol)std::clamp((int)v, 0, (int)SORT_CREATED);
+        else if (k == L"ordem") g_sortCol = (SortCol)std::clamp((int)v, 0, (int)SORT_LETTER);
         else if (k == L"ascendente") g_sortAsc = v != 0;
         else if (k == L"grupo") g_groupBy = g_groupMain = (GroupBy)std::clamp((int)v, 0, (int)GROUP_ADDED);
         else if (k == L"grupoDownloads") g_groupDl = std::clamp((int)v, 0, (int)GROUP_ADDED);
@@ -5466,6 +5495,7 @@ static void LoadOptions() {
         else if (k == L"lateralLocais") g_sideDrives = v != 0;
         else if (k == L"lateralEtiquetas") g_sideTags = v != 0;
         else if (k == L"barraCaminho") { g_pathBar = v != 0; SyncFooterH(); }
+        else if (k == L"enterAbre") g_enterAbre = v != 0;
         else if (k == L"larguraColuna") ColLay::COL_W = std::clamp((float)v, ColLay::COL_MIN, ColLay::COL_MAX);
         else if (k == L"larguraLateral") { Lay::SIDEBAR_W = std::clamp((float)v, Lay::SIDEBAR_MIN, Lay::SIDEBAR_MAX); g_sideWidthSet = true; }
         else if (k == L"listaGrande") g_listLarge = v != 0;
@@ -5486,6 +5516,7 @@ static const wchar_t* SortName(SortCol c) {
     case SORT_SIZE: return Tr(L"Tamanho");
     case SORT_KIND: return Tr(L"Tipo");
     case SORT_DATE: return Tr(L"Data de Modificação");
+    case SORT_LETTER: return Tr(L"Letra da Unidade");
     default: return Tr(L"Data de Criação");
     }
 }
@@ -5665,9 +5696,10 @@ static bool ViewOptsClick(D2D1_POINT_2F p) {
     }
     case OPT_SORT: {
         std::vector<ctxmenu::Item> items;
-        for (int c = SORT_NAME; c <= SORT_CREATED; c++) { ctxmenu::Item it; it.label = SortName((SortCol)c); it.id = 100 + c; it.checked = g_sortCol == c; items.push_back(it); }
+        int lastSort = g_tagView == VIEW_COMPUTER ? (int)SORT_LETTER : (int)SORT_CREATED;
+        for (int c = SORT_NAME; c <= lastSort; c++) { ctxmenu::Item it; it.label = SortName((SortCol)c); it.id = 100 + c; it.checked = g_sortCol == c; items.push_back(it); }
         int r = ctxmenu::ShowItems(g_hwnd, below(), items);
-        if (r >= 100) { g_sortCol = (SortCol)(r - 100); g_sortAsc = g_sortCol == SORT_NAME || g_sortCol == SORT_KIND; Resort(); }
+        if (r >= 100) { g_sortCol = (SortCol)(r - 100); g_sortAsc = g_sortCol == SORT_NAME || g_sortCol == SORT_KIND || g_sortCol == SORT_LETTER; Resort(); }
         break;
     }
     case OPT_TEXT_SIZE: {
@@ -5896,7 +5928,7 @@ static D2D1_RECT_F PickOkRect() {
     if (tahoe::On()) return { s.width - 110, y - 15, s.width - 16, y + 15 };  // cápsula do Tahoe
     return { s.width - 104, y - 14, s.width - 16, y + 14 };
 }
-static D2D1_RECT_F PickCancelRect() { auto o = PickOkRect(); float w = tahoe::On() ? 104 : 98; return { o.left - w, o.top, o.left - 10, o.bottom }; }
+static D2D1_RECT_F PickCancelRect() { auto o = PickOkRect(); float w = tahoe::On() ? 104.0f : 98.0f; return { o.left - w, o.top, o.left - 10, o.bottom }; }
 static D2D1_RECT_F PickTypeRect() {
     auto s = ClientDip(); float y = s.height - Lay::STATUS_H / 2;
     float left = Lay::SIDEBAR_W + 16 + (g_pick.mode == 1 ? 330 : 0);
@@ -6267,6 +6299,7 @@ static bool HandleKey(UINT vk) {
     if ((alt && vk == VK_RIGHT) || (ctrl && vk == VK_OEM_6)) { GoForward(); return true; }
     if ((vk == VK_DELETE || (ctrl && vk == VK_BACK)) && g_tagView == VIEW_TRASH) { TrashVerb(SelectedPaths(), L"delete"); RefreshTagView(); return true; }
     if (vk == VK_DELETE || (ctrl && vk == VK_BACK)) { RunVerb("delete"); return true; }
+    if (vk == VK_RETURN && g_enterAbre) { OpenSelection(); return true; }  // issue #302: como no Explorador
     if (vk == VK_RETURN || vk == VK_F2) { if (SelCount() == 1) StartRename(g_focus); return true; }
     if (vk == VK_SPACE && !ctrl && !alt) { QlToggle(); return true; }
     if (vk == VK_F5) { Reload(); return true; }
@@ -6413,6 +6446,14 @@ static void ApplyWindowTheme() {
     shadow::SetRadius(0);
     COLORREF border = g_dark ? RGB(88, 88, 92) : RGB(196, 196, 200);  // borda fina e clara, como no Mac
     DwmSetWindowAttribute(g_hwnd, 34 /*DWMWA_BORDER_COLOR*/, &border, sizeof(border));
+    // issue #235: com "Mostrar a cor de destaque nas barras de título" do Windows ligado, o DWM pintava o topo da barra
+    // lateral (atrás dos semáforos) com a cor de destaque na janela ativa. Sem cor de barra: o acrílico fica igual
+    // em cima e embaixo, como no Mac. Se o Windows recusar o "nenhuma", a cor da barra lateral.
+    COLORREF semBarra = 0xFFFFFFFE;  // DWMWA_COLOR_NONE
+    if (FAILED(DwmSetWindowAttribute(g_hwnd, 35 /*DWMWA_CAPTION_COLOR*/, &semBarra, sizeof(semBarra)))) {
+        COLORREF lateral = g_dark ? RGB(0x2D, 0x2D, 0x2F) : RGB(0xE9, 0xE9, 0xEA);
+        DwmSetWindowAttribute(g_hwnd, 35, &lateral, sizeof(lateral));
+    }
     // Acrílico do sistema, sem tinta extra nossa: é o mais transparente que dá. O desfoque antigo
     // (SetWindowCompositionAttribute) foi testado com tinta e flag de gradiente: o DWM o desenha
     // POR CIMA do conteúdo DirectComposition, apagando texto e ícones. Descartado.
@@ -6857,6 +6898,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 Invalidate();
                 return 0;
             }
+            // issue #266: a roda sobre a coluna da pasta aberta (à direita da ativa) rolava a coluna de antes. Como no Mac
+            // (rola a coluna embaixo do ponteiro): a pasta aberta vira a coluna ativa e é ela que rola
+            int s = SingleSelected();
+            float rx = ActiveColX() + ColLay::COL_W;
+            if (s >= 0 && g_items[s].dir && x >= rx && x < rx + ColLay::COL_W && !ChildItems(g_items[s].path).empty()) ColumnEnter(s, false);
         }
         bool notched = std::abs(delta) >= WHEEL_DELTA && std::abs(delta) % WHEEL_DELTA == 0;
         ScrollBy(-delta / (float)WHEEL_DELTA * 90.f, notched);  // touchpad: segue o dedo sem animação
@@ -7138,6 +7184,8 @@ static void BuildSidebar() {
                            { &FOLDERID_Documents, 0xE8A5 }, { &FOLDERID_Downloads, 0xE896 }, { &FOLDERID_Pictures, 0xE91B },
                            { &FOLDERID_Music, 0xE8D6 }, { &FOLDERID_Videos, 0xE714 }, { &FOLDERID_Profile, 0xE80F }, { &FOLDERID_SkyDrive, 0xE753 } };
     for (auto& k : special) { std::wstring p = KnownFolder(*k.id); if (!p.empty()) g_emblems.push_back({ p, k.glyph }); }
+    auto clouds = nuvem::PastasOneDrive();
+    for (auto& c : clouds) g_emblems.push_back({ c.caminho, 0xE753 });
 
     const bool leoSide = !g_tahoe && tahoe::Leopard();
     auto devices = [&](const std::wstring& title) {
@@ -7164,10 +7212,9 @@ static void BuildSidebar() {
             g_side.push_back(e);
         }
         devices(Tr(L"Dispositivos"));
-        std::wstring cl = KnownFolder(FOLDERID_SkyDrive);
-        if (!cl.empty() && GetFileAttributesW(cl.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (!clouds.empty()) {
             g_side.push_back({ Tr(L"Compartilhado"), L"", 0, true });
-            g_side.push_back({ L"OneDrive", cl, 0xE753, false });
+            for (auto& c : clouds) g_side.push_back({ c.rotulo, c.caminho, 0xE753, false });
         }
         g_side.push_back({ Tr(L"Buscar Por"), L"", 0, true });
         const wchar_t smartGlyph[6] = { 0xE823, 0xE823, 0xE823, 0xE91B, 0xE714, 0xE8A5 };  // relógio ×3, imagem, filme, documento
@@ -7180,11 +7227,10 @@ static void BuildSidebar() {
         g_side.push_back(e);
     }
 
-    // OneDrive faz o papel do iCloud Drive
-    std::wstring cloud = g_sideCloud ? KnownFolder(FOLDERID_SkyDrive) : L"";
-    if (!cloud.empty() && GetFileAttributesW(cloud.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    // OneDrive faz o papel do iCloud Drive (pessoal, corporativo e múltiplas contas)
+    if (g_sideCloud && !clouds.empty()) {
         g_side.push_back({ L"OneDrive", L"", 0, true });
-        g_side.push_back({ L"OneDrive", cloud, 0xE753, false });
+        for (auto& c : clouds) g_side.push_back({ c.rotulo, c.caminho, 0xE753, false });
     }
 
     if (g_sideDrives) {
@@ -7285,13 +7331,13 @@ static void FinderSettings() {
     }
     ctxmenu::Item sep; sep.separator = true;
     items.push_back(sep);
-    std::wstring cl = KnownFolder(FOLDERID_SkyDrive);
-    if (!cl.empty() && GetFileAttributesW(cl.c_str()) != INVALID_FILE_ATTRIBUTES) { ctxmenu::Item c; c.label = L"OneDrive"; c.id = 40; c.checked = g_sideCloud; c.icon = 0xE753; items.push_back(c); }
+    if (!nuvem::PastasOneDrive().empty()) { ctxmenu::Item c; c.label = L"OneDrive"; c.id = 40; c.checked = g_sideCloud; c.icon = 0xE753; items.push_back(c); }
     { ctxmenu::Item c; c.label = Tr(L"Locais"); c.id = 41; c.checked = g_sideDrives; c.icon = 0xEDA2; items.push_back(c); }
     { ctxmenu::Item c; c.label = Tr(L"Etiquetas"); c.id = 42; c.checked = g_sideTags; c.icon = 0xE8EC; items.push_back(c); }
     items.push_back(sep);
     { ctxmenu::Item c; c.label = Tr(L"Mostrar Arquivos Ocultos"); c.id = 50; c.checked = g_showHidden; c.shortcut = L"Ctrl+Shift+."; items.push_back(c); }
     { ctxmenu::Item c; c.label = Tr(L"Mostrar Barra de Caminho"); c.id = 51; c.checked = g_pathBar; c.shortcut = L"Ctrl+Alt+P"; items.push_back(c); }
+    { ctxmenu::Item c; c.label = Tr(L"Enter Abre o Item (F2 Renomeia)"); c.id = 52; c.checked = g_enterAbre; items.push_back(c); }
     RECT wr; GetWindowRect(g_hwnd, &wr);
     POINT pt{ wr.left + (wr.right - wr.left) / 2 - (LONG)(110 * g_scale), wr.top + (LONG)(60 * g_scale) };
     int id = ctxmenu::ShowItems(g_hwnd, pt, items);
@@ -7321,6 +7367,9 @@ static void FinderSettings() {
     } else if (id == 51) {
         g_pathBar = !g_pathBar;
         SyncFooterH();
+        SaveOptions();
+    } else if (id == 52) {
+        g_enterAbre = !g_enterAbre;
         SaveOptions();
     }
     Invalidate();
@@ -7378,7 +7427,8 @@ static void MakeBodyFormats() {
 static void CreateFormats() {
     // A fonte do macOS (SF Pro) é usada só se estiver instalada neste PC: a licença da Apple não
     // permite distribuí-la junto com o app. Sem ela, a Inter é a alternativa livre mais próxima.
-    std::wstring ui = PickFamily({ L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" });
+    // issue #283: no tema Mac OS X (Leopard), Lucida (Grande no Mac; a Lucida Sans Unicode do Windows)
+    std::wstring ui = PickFamily({ semaforo::Leopard() ? L"Lucida Sans Unicode" : L"SF Pro Text", L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" });
     g_uiFamily = ui;
     // Peso do corpo do texto. Com a SF Pro, Regular fica igual ao Mac (comparado com a referência);
     // a Inter Regular parece fina perto do macOS, então ela vai em Medium.
@@ -7564,6 +7614,7 @@ static void Arrange(const Launch& L) {
     UINT dx = 96, dy = 96; GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy);
     float sc = dx / 96.f;
     MONITORINFO mi{ sizeof(mi) }; GetMonitorInfoW(mon, &mi);
+    RECT work = mi.rcWork;
     int w = (int)(1060 * sc), h = (int)(680 * sc);
     int x = (mi.rcWork.left + mi.rcWork.right - w) / 2, y = (mi.rcWork.top + mi.rcWork.bottom - h) / 2;
     if (g_pick.on) {
@@ -7585,6 +7636,7 @@ static void Arrange(const Launch& L) {
         HMONITOR sm = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
         MONITORINFO smi{ sizeof(smi) };
         if (sm && GetMonitorInfoW(sm, &smi) && IntersectRect(&inter, &r, &smi.rcWork)) {
+            work = smi.rcWork;
             x = r.left; y = r.top; w = r.right - r.left; h = r.bottom - r.top;
             int step = (int)(22 * sc);
             for (int tries = 0; tries < 10; tries++) {  // outra janela do Finder já está aí: desce 22 pt
@@ -7598,6 +7650,13 @@ static void Arrange(const Launch& L) {
                 x += step; y += step;
             }
         }
+    }
+    // A posição salva ou o deslocamento da cascata pode deixar a barra de título fora da área útil.
+    if (!g_pick.on && work.right > work.left && work.bottom > work.top) {
+        w = std::min<int>(w, work.right - work.left);
+        h = std::min<int>(h, work.bottom - work.top);
+        x = std::clamp<int>(x, work.left, work.right - w);
+        y = std::clamp<int>(y, work.top, work.bottom - h);
     }
     SetWindowPos(g_hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }

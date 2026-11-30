@@ -58,6 +58,41 @@ UINT g_msgTile;  // "MacJanelaEncaixar": reaplica o encaixe logo depois do fim d
 // carregada pelo próprio app do WacOS (WacOSPropria, barra_mac.h), não pelo gancho do Shell: a barra é do app e
 // o "desfazer" do Shell (ao sair) não vale aqui
 bool g_proprio = false;
+wchar_t g_meuCaminho[520];  // o arquivo desta cópia (bin\obj\mj\WacOSWindow-<data>.dll), lido no DllMain
+
+// Esta cópia ficou velha: o Shell foi aberto com outra versão da DLL, escreveu o caminho dela no mapa (gancho_mapa.h)
+// e a carregadora já passa as mensagens para a nova. As cópias antigas ficam presas no app (PIN, ver DllMain) e os
+// ganchos que ELAS puseram na thread (ShowProc, MenuShowEvent) e o vigia das travadas seguiam rodando: só o OwnerProc
+// os tirava, então nos apps de barra própria (Chrome, Claude, Discord, WhatsApp) nada tirava. Com 10 versões
+// acumuladas, cada janela que se escondia esperava até 10 x 150 ms pelo Shell e o app travava (27/11/2026).
+// Sem o mapa (Shell fechado) ou sem caminho nele: não é velha (o jeito de antes).
+bool Velha() {
+    if (g_proprio || !g_meuCaminho[0]) return false;
+    static GanchoMapa* volatile mapa;
+    static volatile LONG genVisto;
+    static volatile bool velha;
+    if (!mapa) {
+        HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, GANCHO_MAPA);
+        if (!h) return false;
+        void* v = MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof(GanchoMapa));
+        CloseHandle(h);  // a vista mantém o mapa vivo
+        if (!v) return false;
+        if (((GanchoMapa*)v)->tamanho != sizeof(GanchoMapa)) { UnmapViewOfFile(v); return false; }
+        if (InterlockedCompareExchangePointer((PVOID volatile*)&mapa, v, nullptr) != nullptr) UnmapViewOfFile(v);
+    }
+    LONG gen = mapa->gen;
+    if (gen != genVisto) {
+        wchar_t p[520];
+#ifdef _WIN64
+        lstrcpynW(p, mapa->real64, 520);
+#else
+        lstrcpynW(p, mapa->real32, 520);
+#endif
+        velha = p[0] && lstrcmpiW(p, g_meuCaminho) != 0;
+        genVisto = gen;
+    }
+    return velha;
+}
 UINT g_msgUndo, g_msgZoom;  // Zoom: "MacJanelaAmpliar" (o Shell manda no Win+↑/↓; a DLL usa para converter o maximizar)
 // Barra própria: ler a tela custa ~5,5 ms e a foto do app até ~30 ms, na thread da janela DELE. Com 33 e 120 ms
 // trocar o foco e passar o mouse na faixa engasgavam o Electron (medido em 22/11/2026). Não baixar sem medir.
@@ -198,7 +233,7 @@ void VigiaTravadas() {
     static volatile LONG uma;
     if (InterlockedExchange(&uma, 1)) return;
     HANDLE t = CreateThread(nullptr, 64 * 1024, [](LPVOID) -> DWORD {
-        for (;;) { Sleep(700); EnumWindows(VigiaUma, 0); }
+        for (;;) { Sleep(700); if (!Velha()) EnumWindows(VigiaUma, 0); }  // cópia velha: a nova vigia
     }, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     if (t) { SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(t); }
     else InterlockedExchange(&uma, 0);
@@ -872,6 +907,33 @@ void Paint(Info* in) {
         POINT cc{ cur.left, cur.top }; ScreenToClient(in->owner, &cc);
         if (cc.x != c.x || cc.y != c.y || cur.right - cur.left != w || cur.bottom - cur.top != h || GetWindow(in->owner, GW_CHILD) != in->overlay)
             SetWindowPos(in->overlay, HWND_TOP, c.x, c.y, w, h, SWP_NOACTIVATE);
+        // a faixa filha só onde ela desenha. O Chromium desenha a linha das abas numa filha IRMÃ
+        // ("Intermediate D3D Window"), e o Windows corta da irmã de baixo o que a filha de cima cobre: a faixa da largura
+        // toda, transparente no meio, deixava a linha inteira escura (Edge com abas na horizontal: abas sumidas; com abas
+        // na vertical: a barra de endereço sumida). Agora a região da faixa é só o canto dos botões do Mac, o canto dos
+        // botões do app e as cópias (grupo, ˅); o resto da linha é do app (e o clique vai direto para ele).
+        if (in->custom) {
+            float s = Scale(in->owner);
+            RECT f = FrameRect(in->owner);
+            int ox = f.left - r.left, oy = f.top - r.top;
+            HRGN rg = CreateRectRgn(0, 0, std::min(w, (int)std::ceil(PatchLeft(in) * s)), h);
+            auto add = [&](int l, int t, int rr, int bb) {
+                l = std::max(0, l); t = std::max(0, t); rr = std::min(w, rr); bb = std::min(h, bb);
+                if (rr <= l || bb <= t) return;
+                HRGN p = CreateRectRgn(l, t, rr, bb);
+                CombineRgn(rg, rg, p, RGN_OR);
+                DeleteObject(p);
+            };
+            add(w - (int)std::ceil(PatchR(in) * s), 0, w, in->barH > 0 ? std::min(h, in->barH) : h);  // a da direita: só a linha das abas
+            if (in->chunkW > 0) add(ox + in->chunkDst, oy + in->chunkTop, ox + in->chunkDst + in->chunkW, oy + in->chunkTop + in->chunkH);
+            if (in->setaW > 0) { int x0 = w - (int)std::lround(8 * s) - in->setaW; add(x0, oy + in->setaY, x0 + in->setaW, oy + in->setaY + in->setaH); }
+            if (in->grW > 0) { int x0 = w - (int)std::lround(10 * s) - in->grW; add(x0, oy + in->grTop, x0 + in->grW, oy + in->grTop + in->grH); }
+            HRGN old = CreateRectRgn(0, 0, 0, 0);
+            bool same = GetWindowRgn(in->overlay, old) != ERROR && EqualRgn(old, rg);
+            DeleteObject(old);
+            if (same) DeleteObject(rg);
+            else SetWindowRgn(in->overlay, rg, TRUE);  // o Windows fica com a região
+        }
         if (in->minis)  // a janelinha das miniaturas: no lugar e do tamanho da faixa (o recorte é do Minis)
             SetWindowPos(in->minis, nullptr, dst.x, dst.y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     } else {
@@ -1441,6 +1503,9 @@ void ZoomShow(HWND h) {  // a janela aparece de novo (fim da animação, ou segu
     // preta. Pinta antes de mostrar e de novo logo depois.
     if (in) { ApplyColors(in); PaintNC(in); }
     RedrawWindow(h, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+    // a faixa (por cima dos botões do Windows do app) volta ANTES de a janela aparecer, já no tamanho novo, e espera um
+    // quadro da tela; antes ela voltava depois e os botões do Windows piscavam por um instante
+    if (in && in->transit && in->custom && in->filho) { in->transit = false; PlaceOverlay(in); DwmFlush(); in->transit = true; }
     BOOL off = FALSE; DwmSetWindowAttribute(h, 13 /*DWMWA_CLOAK*/, &off, sizeof(off));
     if (in) PaintNC(in);
     RedrawWindow(h, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
@@ -1510,10 +1575,20 @@ void ToggleZoom(Info* in) {
     if (in->zoomed) {
         in->zoomed = false;
         RemovePropW(h, L"MacJanelaAmpliada");
+        // o tamanho de antes não pode começar atrás da barra de menus (achado no teste do Rust: o Windows tinha gravado
+        // como posição normal o topo em y=0)
+        MONITORINFO mi{ sizeof(mi) };
+        if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi) && in->before.top < mi.rcWork.top)
+            OffsetRect(&in->before, 0, mi.rcWork.top - in->before.top);
         MoveAnimated(in, in->before);
         return;
     }
+    // Barra própria (Claude, apps Electron) maximizada: logo depois do SW_RESTORE o DWM ainda devolve a moldura da
+    // maximizada, e a borda de cima medida saía igual à altura da barra de menus; o ZoomRect punha o topo em y=0, atrás
+    // dela, e o Windows gravava isso como posição normal (achado no teste do Rust, 27/11/2026). As bordas são lidas antes.
+    bool preIns = false; int pl = 0, pt = 0, pr = 0, pb = 0;
     if (IsZoomed(h)) {  // maximizada pelo Windows/pelo app: vira "ampliada" (o tamanho normal guardado é o de antes)
+        if (in->custom) { Insets(in, pl, pt, pr, pb); preIns = true; }
         WINDOWPLACEMENT wp{ sizeof(wp) };
         GetWindowPlacement(h, &wp);
         in->before = wp.rcNormalPosition;
@@ -1523,6 +1598,11 @@ void ToggleZoom(Info* in) {
         ShowWindow(h, SW_RESTORE);
     } else GetWindowRect(h, &in->before);
     RECT z = ZoomRect(in);
+    if (preIns) {
+        MONITORINFO mi{ sizeof(mi) };
+        if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi))
+            z = { mi.rcWork.left - pl, mi.rcWork.top, mi.rcWork.right + pr, mi.rcWork.bottom + pb };
+    }
     in->zoomed = true;
     SetPropW(h, L"MacJanelaAmpliada", (HANDLE)1);  // o Shell sabe que Win+↓ deve desfazer
     MoveAnimated(in, z);
@@ -1805,6 +1885,9 @@ void PlaceOverlay(Info* in) {
     if (!in->overlay || in->transit) return;
     if (GetPropW(in->owner, L"MacJanelaPintando")) return;  // aparecendo: a barra espera a janela pintar
     bool show = !(in->custom && in->recusa) && IsWindowVisible(in->owner) && !IsIconic(in->owner) && !Fullscreen(in->owner) && !controles::IsAlert(in->owner) && !TakenByShell(in->owner);
+    // a faixa filha (dentro da janela do app) some e volta junto com a janela: minimizada, fica como está, e ao restaurar
+    // já está lá (escondê-la e mostrá-la de novo depois fazia os botões do Windows piscarem)
+    if (!show && in->filho && IsIconic(in->owner) && !(in->custom && in->recusa)) return;
     if (!show) { ShowWindow(in->overlay, SW_HIDE); if (in->minis) ShowWindow(in->minis, SW_HIDE); return; }
     Paint(in);  // UpdateLayeredWindow já posiciona e redimensiona
     if (!IsWindowVisible(in->overlay)) { ShowWindow(in->overlay, SW_SHOWNOACTIVATE); KeepAbove(in); if (in->custom) Minis(in); }
@@ -2286,6 +2369,9 @@ struct GanchoChromium { const wchar_t* dll; DWORD vt; int slot; DWORD fn; BYTE s
 static const GanchoChromium g_ganchos[] = {
     // Chrome 157.0.8103.79 (chrome.dll.pdb 57DD8BAFFD89996F4C4C44205044422E1): vftable 0x100845a0, slot 123
     { L"chrome.dll", 0x100845a0, 123, 0x371cb40, { 0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10 } },
+    // Chrome 158.0.8127.37 (issue #170), medido sem o .pdb pela sessão do Rust (27/11/2026): a única função do chrome.dll
+    // com os 16 bytes da 157 está em 0x3706430 e o único ponteiro para ela fica na tabela em 0x103506d8, slot 123
+    { L"chrome.dll", 0x103506d8, 123, 0x3706430, { 0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10 } },
 };
 using LayoutParamsFn = void* (__fastcall*)(void* self, void* out);
 static LayoutParamsFn g_lpOrig;
@@ -2452,6 +2538,16 @@ LRESULT CALLBACK OwnerProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_P
         int il, it, ir, ib;
         Insets(in, il, it, ir, ib);  // bordas invisíveis ficam para fora, como no ampliar
         SetWindowPos(h, nullptr, t.left - il, t.top - it, (t.right - t.left) + il + ir, (t.bottom - t.top) + it + ib, SWP_NOZORDER | SWP_NOACTIVATE);
+        {   // tamanho mínimo maior que o quarto: nos cantos de baixo/direita a janela saía da tela (#205); sobe até caber
+            RECT now; GetWindowRect(h, &now);
+            MONITORINFO mi{ sizeof(mi) };
+            if (GetMonitorInfoW(MonitorFromRect(&t, MONITOR_DEFAULTTONEAREST), &mi)) {
+                LONG dx = 0, dy = 0;
+                if (now.bottom - ib > t.bottom && t.bottom >= mi.rcWork.bottom) dy = t.bottom - (now.bottom - ib);
+                if (now.right - ir > t.right && t.right >= mi.rcWork.right) dx = t.right - (now.right - ir);
+                if (dx || dy) SetWindowPos(h, nullptr, now.left + dx, now.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
         in->tiled = true;
         UpdateShadow(in);
         return 1;
@@ -2605,7 +2701,12 @@ LRESULT CALLBACK OwnerProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_P
     }
     case WM_SHOWWINDOW: {
         LRESULT r = DefSubclassProc(h, m, w, l);
-        if (!w) { ShowWindow(in->overlay, SW_HIDE); if (in->minis) ShowWindow(in->minis, SW_HIDE); ShowWindow(in->shadow.wnd, SW_HIDE); HideCorners(in); } else { PlaceOverlay(in); UpdateShadow(in); }
+        if (!w) { ShowWindow(in->overlay, SW_HIDE); if (in->minis) ShowWindow(in->minis, SW_HIDE); ShowWindow(in->shadow.wnd, SW_HIDE); HideCorners(in); } else {
+            // Issue #143: restaurada do Dock, a janela nativa aparecia com cantos quadrados e sem o semáforo por ~0,5 s (o recorte
+            // e a barra só voltavam num WM_SIZE/timer depois). Refaz o recorte e a barra já ao mostrar.
+            if (!in->custom && !IsIconic(h)) { ApplyRegion(in); Paint(in); }
+            PlaceOverlay(in); UpdateShadow(in);
+        }
         return r;
     }
     case WM_NCPAINT:
@@ -2746,6 +2847,16 @@ void Attach(HWND h, int mode) {
         if (in->cap == CLR_INVALID) in->cap = GetSysColor(COLOR_3DFACE);  // fundo padrão das janelas (a maioria desses apps)
         ApplyColors(in);
         SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // Firefox/Zen (Gecko): a moldura nova só vale para ele quando a janela se move; até lá o conteúdo ficava
+        // deslocado, com uma faixa branca à direita e embaixo (o "Sobre o Firefox", #246). 1 px e de volta
+        wchar_t cls[32] = L"";
+        GetClassNameW(h, cls, 32);
+        if (!wcsncmp(cls, L"Mozilla", 7)) {
+            RECT wr; GetWindowRect(h, &wr);
+            const UINT f = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            SetWindowPos(h, nullptr, wr.left + 1, wr.top, 0, 0, f);
+            SetWindowPos(h, nullptr, wr.left, wr.top, 0, 0, f);
+        }
     } else {
         in->dark = Dark();  // barra própria: os botões do Mac e a faixa por cima dos botões do app (BarRect/Paint)
         SetPropW(h, L"MacJanelaPropria", (HANDLE)1);
@@ -3111,9 +3222,11 @@ void CALLBACK UncloakShown(HWND h, UINT, UINT_PTR id, DWORD) {  // função nome
         OpenReveal(h);
         return;
     }
-    BOOL off = FALSE; DwmSetWindowAttribute(h, 13 /*DWMWA_CLOAK*/, &off, sizeof(off));
     DWORD_PTR ref = 0;
-    if (GetWindowSubclass(h, OwnerProc, SUBCLASS_ID, &ref) && ref) { Info* in = (Info*)ref; PlaceOverlay(in); UpdateShadow(in); KeepAbove(in); }
+    Info* in0 = GetWindowSubclass(h, OwnerProc, SUBCLASS_ID, &ref) && ref ? (Info*)ref : nullptr;
+    if (in0 && in0->custom && in0->filho) { PlaceOverlay(in0); DwmFlush(); }  // a faixa antes da janela (sem piscar)
+    BOOL off = FALSE; DwmSetWindowAttribute(h, 13 /*DWMWA_CLOAK*/, &off, sizeof(off));
+    if (in0) { PlaceOverlay(in0); UpdateShadow(in0); KeepAbove(in0); }
     (void)id;
 }
 
@@ -3133,6 +3246,7 @@ DWORD g_tls = TLS_OUT_OF_INDEXES, g_tlsShow = TLS_OUT_OF_INDEXES, g_tlsPos = TLS
 // fora (no Shell) chegava depois de a janela aparecer; o submenu grande do Serum piscava no canto (0,0).
 // Com a propriedade ShellMenuLivre (o Shell desistiu de trocar aquele menu), não mexe.
 void CALLBACK MenuShowEvent(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG child, DWORD, DWORD) {
+    if (Velha()) { StopShowHook(); return; }  // a versão nova põe os dela nesta thread
     if (obj != OBJID_WINDOW || child != CHILDID_SELF || !h) return;
     wchar_t c[8] = {};
     if (!GetClassNameW(h, c, 8) || wcscmp(c, L"#32768") || GetPropW(h, L"ShellMenuLivre")) return;
@@ -3149,6 +3263,7 @@ void CALLBACK MenuShowEvent(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG child, 
 // ela aparecer, então já abre com a barra do Mac na cor certa (pela varredura acima ela aparecia primeiro
 // com a barra do Windows). Sai quando o Shell manda desfazer.
 LRESULT CALLBACK ShowProc(int code, WPARAM w, LPARAM l) {
+    if (code >= 0 && Velha()) { StopShowHook(); return CallNextHookEx(nullptr, code, w, l); }  // cópia velha: sai da thread
     if (code >= 0) {
         auto* m = (CWPRETSTRUCT*)l;
         // Menu nativo (#32768) nascendo com o Shell trocando os menus pelo do Mac: já nasce invisível (alfa 0),
@@ -3380,6 +3495,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         if (DentroDeJogo()) return FALSE;
         g_mod = h;
+        if (!GetModuleFileNameW(h, g_meuCaminho, 520) || GetLastError() == ERROR_INSUFFICIENT_BUFFER) g_meuCaminho[0] = 0;
         g_tls = TlsAlloc();
         g_tlsShow = TlsAlloc();
         g_tlsPos = TlsAlloc();

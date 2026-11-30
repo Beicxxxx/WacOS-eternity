@@ -2385,6 +2385,7 @@ void Open(int row, bool reveal) {
         for (auto& a : g_apps) if (a.parsing == target) { a.use += 3; break; }
     }
     Close();
+    apps::EsperaAbrir();  // o app aberto fica na frente quando o Spotlight some (issue #268)
     switch (r.kind) {
     case K_APP: {
         std::wstring target = L"shell:AppsFolder\\" + r.target;

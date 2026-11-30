@@ -44,6 +44,7 @@ float g_resizeTile;
 float g_large = 128;        // tamanho máximo na ampliação
 bool g_magnify = false;
 bool g_autohide = false;
+bool g_desligado = false;      // ocultar=desligado (issue #179): o Dock nunca aparece e não reserva espaço
 bool g_smart = false;        // ocultação inteligente: só esconde quando uma janela encosta no Dock
 bool g_covered = false;      // alguma janela por cima da área do Dock agora
 DWORD g_coverAt = 0;
@@ -646,10 +647,33 @@ bool IsTileShaped(UINT w, UINT h, const std::vector<BYTE>& px) {
     return true;
 }
 
+// ícone quadrado cheio de cantos vivos (Buzz, Affinity, capas de jogos): passava como "já no formato" e
+// aparecia como um quadrado reto no meio dos ícones arredondados. Os cantos opacos da caixa do desenho denunciam;
+// aí recorta pelo mesmo quadrado arredondado do Jail (raio 22,5%), com a borda suavizada.
+void ArredondaCantos(UINT w, UINT h, std::vector<BYTE>& px) {
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (UINT y = 0; y < h; y++) for (UINT x = 0; x < w; x++) if (px[((size_t)y * w + x) * 4 + 3] > 40) { x0 = std::min<int>(x0, x); x1 = std::max<int>(x1, x); y0 = std::min<int>(y0, y); y1 = std::max<int>(y1, y); }
+    if (x1 < 0) return;
+    float bw = float(x1 - x0 + 1), bh = float(y1 - y0 + 1), r = std::min(bw, bh) * 0.225f;
+    auto A = [&](int x, int y) { return px[((size_t)y * w + x) * 4 + 3]; };
+    int d = std::max(1, (int)(std::min(bw, bh) * 0.02f));  // um pouco para dentro do canto (borda serrilhada do ícone)
+    int vivos = (A(x0 + d, y0 + d) > 200) + (A(x1 - d, y0 + d) > 200) + (A(x0 + d, y1 - d) > 200) + (A(x1 - d, y1 - d) > 200);
+    if (vivos < 3) return;  // já arredondado (ou de formato próprio)
+    float cx = x0 + bw / 2, cy = y0 + bh / 2;
+    for (UINT y = 0; y < h; y++) for (UINT x = 0; x < w; x++) {
+        float qx = std::max(std::fabs(x + 0.5f - cx) - (bw / 2 - r), 0.f), qy = std::max(std::fabs(y + 0.5f - cy) - (bh / 2 - r), 0.f);
+        float cov = std::clamp(0.5f - (std::sqrt(qx * qx + qy * qy) - r), 0.f, 1.f);
+        if (cov >= 1) continue;
+        BYTE* o = &px[((size_t)y * w + x) * 4];
+        for (int c = 0; c < 4; c++) o[c] = (BYTE)std::lround(o[c] * cov);  // pré-multiplicado: tudo junto
+    }
+}
+
 std::vector<BYTE> Jail(UINT w, UINT h, const std::vector<BYTE>& src, bool dark);
 }  // namespace
 void dock::Cela(UINT w, UINT h, std::vector<BYTE>& px) {
-    if (!TAHOE_DOCK || shell::Setting(L"dock_icones_cinza", L"1") != L"1" || IsTileShaped(w, h, px)) return;
+    if (!TAHOE_DOCK || shell::Setting(L"dock_icones_cinza", L"1") != L"1") return;
+    if (IsTileShaped(w, h, px)) { ArredondaCantos(w, h, px); return; }
     px = Jail(w, h, px, ui::IconStyle() == L"escuro");
 }
 namespace {
@@ -882,7 +906,7 @@ void PaintBack() {
     float rad = DOCK_RADIUS;
     bool dark = ui::Dark();
     if (g_glass) {  // vidro da Composição: recorte com a mesma curva do Dock
-        SetWindowPos(g_back, g_icons, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(g_back, g_thumbWnd ? g_thumbWnd : g_icons, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         D2D1_COLOR_F tint = dark ? D2D1::ColorF(0.13f, 0.14f, 0.15f, 0.50f) : D2D1::ColorF(0.98f, 0.98f, 0.99f, 0.38f);
         // Tahoe: cor do vidro medida na tela (guia macOS26-Theme-Reference, seções 52 e 60): saída ≈ 0,61 × fundo + 0,11
         // no escuro (39 % de um cinza 0,28 por cima do fundo desfocado); no claro a média sobe ~0,11 (cinza 0,56)
@@ -899,7 +923,7 @@ void PaintBack() {
     // Sem a Composição: acrílico com o canto de 8 do DWM, encolhido para caber dentro da curva.
     int in = rad > 8 ? (int)std::ceil((rad - 8) * sc * 0.293f) + 1 : 0;
     x += in; y += in; w -= 2 * in; h -= 2 * in;
-    SetWindowPos(g_back, g_icons, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(g_back, g_thumbWnd ? g_thumbWnd : g_icons, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     auto* rt = ui::Begin(g_sb, w, h, sc);
     if (!rt) return;
     ID2D1SolidColorBrush* br = nullptr;
@@ -934,7 +958,6 @@ void UpdateThumbs(float baseline) {
     if (!g_thumbWnd) return;
     float sc = Sc();
     RECT strip = Strip();
-    RECT box{ LONG_MAX, LONG_MAX, LONG_MIN, LONG_MIN };
     std::vector<std::pair<const Item*, RECT>> rects;
     bool show = !g_fullscreen && g_reveal > 0.5f;
     for (auto& it : g_items) {
@@ -948,17 +971,39 @@ void UpdateThumbs(float baseline) {
         D2D1_RECT_F r = MinThumbRect(it, baseline);
         RECT px{ strip.left + (LONG)std::lround(r.left * sc), strip.top + (LONG)std::lround(r.top * sc), strip.left + (LONG)std::lround(r.right * sc), strip.top + (LONG)std::lround(r.bottom * sc) };
         rects.push_back({ &it, px });
-        box.left = std::min(box.left, px.left); box.top = std::min(box.top, px.top); box.right = std::max(box.right, px.right); box.bottom = std::max(box.bottom, px.bottom);
     }
     if (rects.empty() || !show) { ShowWindow(g_thumbWnd, SW_HIDE); return; }
-    // a janela cobre só as miniaturas (o resto da faixa continua clicável) e fica logo abaixo da dos ícones
-    SetWindowPos(g_thumbWnd, g_icons, box.left, box.top, box.right - box.left, box.bottom - box.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // A janela fica sempre com a faixa inteira, como a dos ícones (cuja imagem nunca é recriada, então nada pisca).
+    // Antes ela era redimensionada para a caixa das miniaturas a cada quadro da ampliação e as miniaturas DWM
+    // piscavam quando o mouse deslizava sobre elas (o resize da janela hospedeira faz o DWM redesenhar em branco
+    // por um quadro). Agora a janela é fixa e só o destino de cada miniatura muda dentro dela. O clique continua
+    // passando através (WM_NCHITTEST = HTTRANSPARENT), por isso cobrir a faixa toda não atrapalha.
+    RECT cur; GetWindowRect(g_thumbWnd, &cur);
+    if (!IsWindowVisible(g_thumbWnd) || cur.left != strip.left || cur.top != strip.top || cur.right != strip.right || cur.bottom != strip.bottom) {
+        SetWindowPos(g_thumbWnd, g_icons, strip.left, strip.top, strip.right - strip.left, strip.bottom - strip.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    // O HTTRANSPARENT só passa o clique para janelas da mesma thread: cobrindo a faixa inteira, a janela engolia os
+    // cliques dos outros programas logo acima do Dock (achado no teste do Rust, 27/11/2026). A região da janela fica só
+    // nas miniaturas (o tamanho não muda, então nada pisca); fora delas o clique vai para quem está embaixo.
+    {
+        static std::vector<RECT> ultima;
+        std::vector<RECT> agora;
+        for (auto& [it, px] : rects) agora.push_back({ px.left - strip.left, px.top - strip.top, px.right - strip.left, px.bottom - strip.top });
+        bool igual = ultima.size() == agora.size();
+        for (size_t i = 0; igual && i < agora.size(); i++) igual = EqualRect(&ultima[i], &agora[i]) != FALSE;
+        if (!igual) {
+            HRGN rgn = CreateRectRgn(0, 0, 0, 0);
+            for (auto& r : agora) { HRGN p = CreateRectRgn(r.left, r.top, r.right, r.bottom); CombineRgn(rgn, rgn, p, RGN_OR); DeleteObject(p); }
+            SetWindowRgn(g_thumbWnd, rgn, TRUE);  // a janela fica dona da região
+            ultima = agora;
+        }
+    }
     for (auto& [it, px] : rects) {
         auto f = g_thumbs.find(it->win);
         if (f == g_thumbs.end()) continue;
         DWM_THUMBNAIL_PROPERTIES tp{};
         tp.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY;
-        tp.rcDestination = { px.left - box.left, px.top - box.top, px.right - box.left, px.bottom - box.top };
+        tp.rcDestination = { px.left - strip.left, px.top - strip.top, px.right - strip.left, px.bottom - strip.top };
         tp.fVisible = TRUE; tp.opacity = 255; tp.fSourceClientAreaOnly = FALSE;
         DwmUpdateThumbnailProperties(f->second, &tp);
     }
@@ -1079,6 +1124,10 @@ bool LabelGeom(int lab, LabelBox& L) {
 
 void JumpIds(const App& a, std::wstring& exe, std::wstring& aumid);
 void Paint() {
+    if (g_icons && g_desligado) {  // Dock desligado (issue #179): tudo escondido, sem reserva na área de trabalho
+        ShowWindow(g_icons, SW_HIDE); if (g_back) ShowWindow(g_back, SW_HIDE); if (g_thumbWnd) ShowWindow(g_thumbWnd, SW_HIDE);
+        return;
+    }
     if (!g_icons || g_fullscreen) { if (g_thumbWnd) ShowWindow(g_thumbWnd, SW_HIDE); return; }
     Layout();
     float sc = Sc();
@@ -1465,8 +1514,11 @@ int ShowMenu(int itemIndex, const std::vector<ctxmenu::Item>& items) {
         ctxmenu::AboveNext();
     } else  // dos lados: ao lado do ícone, centrado nele (à direita o menu vira para a esquerda sozinho: não cabe)
         pt.y -= (LONG)std::lround((items.size() * 22 * sc + 12 * sc) / 2);
+    ShowWindow(g_owner, SW_SHOWNA);  // escondida fora do menu: visível, recebia o foco ao minimizar a janela da frente (#199)
     SetForegroundWindow(g_owner);
-    return ctxmenu::ShowItems(g_owner, pt, items);
+    int id = ctxmenu::ShowItems(g_owner, pt, items);
+    ShowWindow(g_owner, SW_HIDE);
+    return id;
 }
 
 std::vector<std::wstring> LatestDownloads(int n) {
@@ -1639,6 +1691,7 @@ void ContextMenu(int i) {
 
 void BackgroundMenu() {
     POINT c; GetCursorPos(&c);
+    ShowWindow(g_owner, SW_SHOWNA);  // escondida fora do menu: visível, recebia o foco ao minimizar a janela da frente (#199)
     SetForegroundWindow(g_owner);
     if (!Vert()) { c.y = ToScreen(0, g_bg.top - 8).y; ctxmenu::AboveNext(); }  // como o menu dos ícones: logo acima do Dock
     std::wstring tema = shell::Setting(L"tema", L"auto");
@@ -1647,6 +1700,7 @@ void BackgroundMenu() {
                                                MI(Tr(L"Aparência Automática"), 4, tema != L"claro" && tema != L"escuro"),
                                                MI(Tr(L"Aparência Clara"), 5, tema == L"claro"), MI(Tr(L"Aparência Escura"), 6, tema == L"escuro"), MSep(),
                                                MI(Tr(L"Ajustes do Dock…"), 3) });
+    ShowWindow(g_owner, SW_HIDE);
     if (id >= 4 && id <= 6) {
         shell::SetSetting(L"tema", id == 4 ? L"auto" : id == 5 ? L"claro" : L"escuro");
         dock::ApplyTheme();
@@ -1678,12 +1732,21 @@ void LeftClick(int i) {
         RECT from = ToScreenRect({ it.cx - s / 2, top, it.cx + s / 2, top + s });
         if (genio::Restore(h, from)) { apps::Refresh(); BuildItems(); Paint(); return; }
         shell::Restaurar(h);
-        shell::LiberaFrente(); SetForegroundWindow(h);
+        shell::TrazPraFrente(h);
         apps::Refresh(); BuildItems(); Paint();
         return;
     }
     if (it.kind == I_APP) {
         App& a = apps::list[it.app];
+        // O ícone também agrupa o Explorador, mas ele não substitui uma janela do Finder ao clicar.
+        if (a.finder && std::none_of(a.wins.begin(), a.wins.end(), [](const AppWin& win) {
+                wchar_t cls[32]{};
+                return GetClassNameW(win.hwnd, cls, _countof(cls)) && !wcscmp(cls, L"ArquivosJanela");
+            })) {
+            OpenFinder(L"");
+            ui::FrameClock(g_icons, WM_DOCKFRAME, true);
+            return;
+        }
         // o app já está na frente: o clique oculta (as janelas somem e voltam no próximo clique)
         HWND fg = GetForegroundWindow();
         HWND fgDono = fg ? GetAncestor(fg, GA_ROOTOWNER) : nullptr;  // diálogo ou janela de ferramenta do app: vale a dona
@@ -2058,7 +2121,7 @@ HMONITOR dock::MonitorHandle() { return DockMon(); }
 int dock::Posicao() { return Pos(); }
 
 int dock::ReservedHeight() {  // a espessura do Dock na borda dele (embaixo, à esquerda ou à direita: dock::Posicao)
-    if (!g_icons || g_autohide) return 0;
+    if (!g_icons || g_autohide || g_desligado) return 0;
     // + a folga (dock_folga): no Mac a janela maximizada encosta no Dock. A folga fixa de 4 pt (issue #8) deixava o
     // Dock "descolado" da janela (21/11/2026); agora é opcional, 0 por padrão. Na escala da tela; com o Dock oculto
     // (automático ou inteligente) não há reserva nem folga
@@ -2071,6 +2134,7 @@ static void ReadSettings() {
     g_magnify = shell::Setting(L"ampliacao", L"0") == L"1";
     std::wstring oc = shell::Setting(L"ocultar", L"0");  // 0, 1 (sempre) ou inteligente
     g_autohide = oc == L"1" || oc == L"inteligente";
+    g_desligado = oc == L"desligado";
     g_smart = oc == L"inteligente";
     g_tile = g_tileWant = std::clamp(g_tile, 16.f, 128.f);
     g_large = std::clamp(g_large, g_tile, 256.f);
@@ -2162,7 +2226,7 @@ bool dock::Create(HINSTANCE hi) {
         g_back = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, bc.lpszClassName, L"", WS_POPUP,
                                  0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
     }
-    g_owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, oc.lpszClassName, L"", WS_POPUP | WS_VISIBLE, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
+    g_owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, oc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
     WNDCLASSW tc{}; tc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
         if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
         if (m == WM_NCHITTEST) return HTTRANSPARENT;  // o clique vai para a janela dos ícones, por cima
@@ -2255,6 +2319,7 @@ void dock::Raise() {  // por cima de janelas de tela inteira nossas (Launchpad)
     auto alheias = shell::AlheiasNoTopo();
     SetWindowPos(g_back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SetWindowPos(g_icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (g_thumbWnd) SetWindowPos(g_thumbWnd, g_icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);  // miniaturas acima do vidro
     MenusPorCima();
     shell::DevolveAlheias(alheias);
 }

@@ -636,6 +636,30 @@ void Go(int delta) {
     Invalidate();
 }
 
+// Issue #292: a busca só olhava o nome do painel e umas palavras-chave; "gênio" não achava a opção do efeito. Agora
+// cada painel é montado uma vez (na primeira busca) e entram no texto procurado os títulos dos grupos, os rótulos, as
+// descrições e as opções de cada linha, no português do código e na língua do WacOS.
+std::vector<std::wstring> g_sideTexto;  // por item da barra lateral
+std::vector<bool> g_sideFeito;
+const std::wstring& TextoDoPainel(int i) {
+    auto& items = SidebarItems();
+    if (g_sideTexto.size() != items.size()) { g_sideTexto.assign(items.size(), std::wstring()); g_sideFeito.assign(items.size(), false); }
+    std::wstring& t = g_sideTexto[i];
+    if (!g_sideFeito[i]) { g_sideFeito[i] = true;
+        t.clear();
+        auto add = [&t](const std::wstring& s) { if (s.empty()) return; t += L' '; t += s; const wchar_t* tr = Tr(s.c_str()); if (s != tr) { t += L' '; t += tr; } };
+        try {
+            aj::Page pg = items[i].build();
+            for (auto& g : pg.groups) {
+                add(g.title); add(g.subtitle);
+                for (auto& r : g.rows) { add(r.label); add(r.detail); add(r.button); for (auto& o : r.options) add(o); }
+            }
+        } catch (...) {}
+        for (auto& ch : t) ch = towlower(ch);
+    }
+    return t;
+}
+
 void UpdateSideVisible() {
     g_sideVisible.clear();
     auto& items = SidebarItems();
@@ -644,7 +668,7 @@ void UpdateSideVisible() {
     for (int i = 0; i < (int)items.size(); i++) {
         if (items[i].id == L"conta") continue;  // é o cabeçalho da conta, no topo
         if (!q.empty()) {
-            std::wstring hay = items[i].name + L" " + Tr(items[i].name) + L" " + items[i].keywords;
+            std::wstring hay = items[i].name + L" " + Tr(items[i].name) + L" " + items[i].keywords + TextoDoPainel(i);
             for (auto& ch : hay) ch = towlower(ch);
             if (hay.find(q) == std::wstring::npos) continue;
         }
@@ -1215,7 +1239,10 @@ void DrawSidebar(aj::Ctx& c, const Pal& pal, float H) {
         if (sel) { c.br->SetColor(pal.sideSel); c.dc->FillRoundedRectangle(D2D1::RoundedRect(rr, selR, selR), c.br); }
 
         g_tileBare = true;
-        aj::Tile(c, D2D1::RectF(14, y + 4, 34, y + 24), it.glyph, it.color, SymbolFor(it.name));
+        {   // centrado na linha (28 no Sequoia, 32 no Tahoe: o ícone ficava 2 px acima do nome, issue #259)
+            float ty = y + (SIDE_ROW - 20) / 2;
+            aj::Tile(c, D2D1::RectF(14, ty, 34, ty + 20), it.glyph, it.color, SymbolFor(it.name));
+        }
         g_tileBare = false;
         aj::Text(c, it.name, D2D1::RectF(42, y, SIDE_W - 14, y + SIDE_ROW), g_tfSide, sel ? pal.sideSelText : pal.text);
         g_hits.push_back({ H_SIDE, rr, i });
@@ -1936,6 +1963,12 @@ void ApplyWindowTheme() {
     shadow::SetRadius(0);
     COLORREF border = g_dark ? RGB(88, 88, 92) : RGB(196, 196, 200);
     DwmSetWindowAttribute(g_hwnd, 34 /*DWMWA_BORDER_COLOR*/, &border, sizeof(border));
+    // issue #235: sem a cor de destaque do Windows no topo da barra lateral (ver o mesmo trecho no Finder)
+    COLORREF semBarra = 0xFFFFFFFE;  // DWMWA_COLOR_NONE
+    if (FAILED(DwmSetWindowAttribute(g_hwnd, 35 /*DWMWA_CAPTION_COLOR*/, &semBarra, sizeof(semBarra)))) {
+        COLORREF lateral = g_dark ? RGB(0x2D, 0x2D, 0x2F) : RGB(0xE9, 0xE9, 0xEA);
+        DwmSetWindowAttribute(g_hwnd, 35, &lateral, sizeof(lateral));
+    }
     int backdrop = 3;  // DWMSBT_TRANSIENTWINDOW: acrílico do sistema na barra lateral
     DwmSetWindowAttribute(g_hwnd, 38 /*DWMWA_SYSTEMBACKDROP_TYPE*/, &backdrop, sizeof(backdrop));
 }
@@ -2048,6 +2081,40 @@ void LigaRelogio(HWND h) {
 }
 
 bool PedidoRenomear(const std::wstring& id);  // Renomear… do Dock e do Launchpad (mais abaixo)
+// Posição e tamanho da janela entre uma abertura e outra (issue #236): %APPDATA%\Shell\ajustes-janela.txt com
+// "x y largura altura" em px. Fora do ajustes.txt de propósito: o Shell relê tudo a cada gravação dele.
+static std::wstring JanelaArq() {
+    wchar_t ad[MAX_PATH] = {};
+    if (!GetEnvironmentVariableW(L"APPDATA", ad, MAX_PATH)) return L"";
+    return std::wstring(ad) + L"\\Shell\\ajustes-janela.txt";
+}
+static void GuardaJanela(HWND h) {
+    if (!h || IsZoomed(h) || IsIconic(h) || !IsWindowVisible(h)) return;
+    RECT r; if (!GetWindowRect(h, &r)) return;
+    std::wstring f = JanelaArq(); if (f.empty()) return;
+    FILE* fp = nullptr;
+    if (_wfopen_s(&fp, f.c_str(), L"w") || !fp) return;
+    fwprintf(fp, L"%ld %ld %ld %ld\n", r.left, r.top, r.right - r.left, r.bottom - r.top);
+    fclose(fp);
+}
+// a guardada, se ainda cabe num monitor (o monitor pode ter saído) e não é menor que o mínimo
+static bool LeJanela(int& x, int& y, int& w, int& hh, float scale) {
+    std::wstring f = JanelaArq(); if (f.empty()) return false;
+    FILE* fp = nullptr;
+    if (_wfopen_s(&fp, f.c_str(), L"r") || !fp) return false;
+    int a = 0, b = 0, c = 0, d = 0;
+    int n = fwscanf_s(fp, L"%d %d %d %d", &a, &b, &c, &d);
+    fclose(fp);
+    if (n != 4 || c < (int)(680 * scale) || d < (int)(420 * scale)) return false;
+    RECT r{ a, b, a + c, b + d }, inter;
+    HMONITOR mon = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
+    MONITORINFO mi{ sizeof(mi) };
+    if (!mon || !GetMonitorInfoW(mon, &mi) || !IntersectRect(&inter, &r, &mi.rcWork)) return false;
+    if (inter.right - inter.left < 200 || inter.bottom - inter.top < 100) return false;  // quase toda fora da tela
+    x = a; y = std::max<int>(b, mi.rcWork.top); w = std::min<int>(c, mi.rcWork.right - mi.rcWork.left); hh = std::min<int>(d, mi.rcWork.bottom - mi.rcWork.top);
+    return true;
+}
+
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_QUADRO) {
         g_quadroPendente = false;
@@ -2198,7 +2265,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             double dt = g_rol.on ? (now.QuadPart - g_rol.ult.QuadPart) * 1000.0 / Qpf() : 15.0;
             if (g_rol.on) g_rol.ult = now;
             float diff = g_scrollTarget - g_scroll;
-            if (std::fabs(diff) < 0.5f) g_scroll = g_scrollTarget; else g_scroll += diff * (float)(1.0 - std::pow(0.7, std::clamp(dt, 1.0, 60.0) / 15.0));
+            // issue #176: 30% do que falta a cada 15 ms levava ~200 ms para assentar e parecia atrasado; 45% assenta em
+            // ~70 ms (95%), ainda suave, mais perto da rolagem do Mac, que segue a roda quase na hora
+            if (std::fabs(diff) < 0.5f) g_scroll = g_scrollTarget; else g_scroll += diff * (float)(1.0 - std::pow(0.55, std::clamp(dt, 1.0, 60.0) / 15.0));
             if (g_scroll == g_scrollTarget && g_rol.on) {
                 double tot = (now.QuadPart - g_rol.ini.QuadPart) * 1000.0 / Qpf();
                 double q = g_rol.n ? g_rol.n : 1;
@@ -2292,7 +2361,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         Invalidate();
         return 0;
     }
-    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_EXITSIZEMOVE: GuardaJanela(h); break;
+    case WM_CLOSE: GuardaJanela(h); DestroyWindow(h); return 0;
     case WM_DESTROY: shadow::Destroy(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -2439,6 +2509,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     const bool th0 = tahoe::On(), gg0 = th0 && tahoe::Golden();  // Tahoe: 801 × 625 (guia, seção 43); macOS 27: 740 × 690 (captura)
     int ww = (int)((gg0 ? 740 : th0 ? 801 : 715) * g_scale), wh = (int)(std::min(gg0 ? 690.f : th0 ? 625.f : 640.f, (wa.bottom - wa.top) / g_scale - 60) * g_scale);
     int wx = wa.left + (wa.right - wa.left - ww) / 2, wy = wa.top + (wa.bottom - wa.top - wh) / 2 - (int)(20 * g_scale);
+    if (LeJanela(wx, wy, ww, wh, g_scale)) wa.top = std::min<LONG>(wa.top, wy);  // como estava ao fechar (issue #236)
     g_hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, TrPick(L"Ajustes do Sistema", L"System Settings"), WS_OVERLAPPEDWINDOW,
                              wx, std::max<int>(wy, wa.top), ww, wh, nullptr, nullptr, hi, nullptr);
     ampliacao::Janela(g_hwnd);  // abrir e fechar animados (o Shell anima)

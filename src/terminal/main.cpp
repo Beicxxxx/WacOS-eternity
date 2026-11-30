@@ -718,6 +718,7 @@ void ContextMenu(POINT screen) {
 }
 
 // ---- teclado: teclas especiais viram sequências VT; letras chegam pelo WM_CHAR
+bool g_comeChar = false;  // o próximo WM_CHAR é de um atalho Ctrl+letra que o Terminal já tratou (issue #300)
 bool SpecialKey(WPARAM vk) {
     bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, alt = GetKeyState(VK_MENU) < 0;
     int mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
@@ -814,6 +815,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_TERM_EXIT: Log(L"shell terminou"); DestroyWindow(h); return 0;  // como no Mac: fecha se o shell saiu bem
     case WM_CHAR: {
         wchar_t c = (wchar_t)w;
+        // issue #300: Ctrl+V já colou no WM_KEYDOWN; o 0x16 que o TranslateMessage manda depois chegava ao shell, e o
+        // PSReadLine do PowerShell cola de novo com ele (o texto saía duas vezes). Vale para todo Ctrl+letra tratado.
+        if (g_comeChar) { g_comeChar = false; if (c < 32) return 0; }
         if (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0 && c < 32) return 0;  // atalhos já tratados
         g_hasSel = false; g_view = 0;
         static wchar_t high;
@@ -829,7 +833,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_SYSCHAR: { std::wstring s(1, (wchar_t)w); Send("\x1b" + Utf8(s)); return 0; }  // Alt+tecla
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         if (w == VK_F4 && GetKeyState(VK_MENU) < 0) break;
-        if (SpecialKey(w)) { if (w != VK_PRIOR && w != VK_NEXT) { g_view = 0; } Invalidate(); return 0; }
+        g_comeChar = false;
+        if (SpecialKey(w)) {
+            if (w >= 'A' && w <= 'Z' && GetKeyState(VK_CONTROL) < 0) g_comeChar = true;  // o WM_CHAR desse atalho não vai ao shell
+            if (w != VK_PRIOR && w != VK_NEXT) { g_view = 0; } Invalidate(); return 0;
+        }
         break;
     case WM_MOUSEWHEEL: {
         int lines = GET_WHEEL_DELTA_WPARAM(w) / 120 * 3;

@@ -20,6 +20,7 @@
 #include <cstdarg>
 #include <cmath>
 #include "context_menu.h"
+#include "../comum/semaforo.h"  // semaforo::Leopard(): a fonte do tema Mac OS X
 #include <d3d11.h>
 #include "../comum/gpu.h"
 #include <d2d1_1.h>
@@ -1484,7 +1485,8 @@ static HRESULT InvokeCmd(HWND h, ShellMenu& sm, UINT cmd, POINT pt, const std::w
 static void PickFont() {
     IDWriteFontCollection* fc = nullptr;
     if (FAILED(g_dw->GetSystemFontCollection(&fc))) return;
-    for (const wchar_t* f : { L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" }) {  // SF Pro só se instalada
+    // issue #283: no tema Mac OS X (Leopard), Lucida (a do Windows: Lucida Sans Unicode), não a SF do macOS novo
+    for (const wchar_t* f : { semaforo::Leopard() ? L"Lucida Sans Unicode" : L"SF Pro Text", L"SF Pro Text", L"Inter", L"Segoe UI Variable Text", L"Segoe UI" }) {  // SF Pro só se instalada
         UINT32 idx; BOOL exists = FALSE;
         fc->FindFamilyName(f, &idx, &exists);
         if (exists) { g_font = f; break; }
@@ -1561,6 +1563,11 @@ void ctxmenu::WarmupAsync(const std::wstring& folder, const std::wstring& file) 
 
 ctxmenu::Result ctxmenu::Show(HWND owner, POINT pt, const std::wstring& folder,
                               const std::vector<std::wstring>& paths, bool full) {
+    return Show(owner, pt, folder, paths, full, false);
+}
+
+ctxmenu::Result ctxmenu::Show(HWND owner, POINT pt, const std::wstring& folder,
+                              const std::vector<std::wstring>& paths, bool full, bool interceptUninstall) {
     Result res;
     bool bg = paths.empty();
     ShellMenu sm;
@@ -1599,12 +1606,12 @@ ctxmenu::Result ctxmenu::Show(HWND owner, POINT pt, const std::wstring& folder,
         res.chosen = true;
         res.verb = VerbOf(sm, r->cmd);
         if (res.verb == L"rename" && !bg) res.rename = true;
-        else res.hr = InvokeCmd(owner, sm, r->cmd, pt, folder);
+        else if (!interceptUninstall || res.verb != L"uninstall") res.hr = InvokeCmd(owner, sm, r->cmd, pt, folder);
         Log(L"Executado: %ls (id %u) → %ls 0x%08X", res.verb.empty() ? L"(sem verbo)" : res.verb.c_str(), r->cmd,
             SUCCEEDED(res.hr) ? L"OK" : L"erro", (unsigned)res.hr);
     }
     g_active = nullptr;
-    if (showAll) return Show(owner, pt, folder, paths, true);  // menu novo: há extensões que só preenchem submenus uma vez
+    if (showAll) return Show(owner, pt, folder, paths, true, interceptUninstall);  // menu novo: há extensões que só preenchem submenus uma vez
     return res;
 }
 

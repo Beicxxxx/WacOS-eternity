@@ -23,6 +23,7 @@
 #include <thread>
 #include "../comum/idioma.h"
 #include "../comum/semaforo.h"
+#include "../comum/nuvem.h"
 
 namespace {
 
@@ -156,9 +157,12 @@ void Walk(const std::wstring& dir, Calc& c, unsigned long long cl) {
         {
             std::lock_guard<std::mutex> g(c.m);
             c.items++;
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) { c.bytes += sz; c.disk += OnDisk(sz, cl); }
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                c.bytes += sz;
+                if (!nuvem::SoNaNuvem(fd.dwFileAttributes)) c.disk += OnDisk(sz, cl);
+            }
         }
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !nuvem::ReparseDeDesvio(fd))
             Walk(dir + L"\\" + fd.cFileName, c, cl);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -215,16 +219,15 @@ ID2D1Bitmap* ToBitmap(ID2D1RenderTarget* rt, const std::vector<BYTE>& px, UINT w
 // ---- permissões (DACL)
 
 std::wstring SidName(PSID sid) {
+    // os grupos do sistema pelo SID (o nome que o Windows devolve muda com o idioma dele: "Users", "Usuários",
+    // "Benutzer"...), no idioma do WacOS; antes saíam sempre em português
+    if (IsWellKnownSid(sid, WinWorldSid)) return Tr(L"todos");
+    if (IsWellKnownSid(sid, WinBuiltinUsersSid)) return Tr(L"usuários");
+    if (IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) return Tr(L"administradores");
+    if (IsWellKnownSid(sid, WinLocalSystemSid)) return Tr(L"sistema");
+    if (IsWellKnownSid(sid, WinAuthenticatedUserSid)) return Tr(L"usuários autenticados");
     wchar_t name[256], dom[256]; DWORD nn = 256, dn = 256; SID_NAME_USE use;
-    if (LookupAccountSidW(nullptr, sid, name, &nn, dom, &dn, &use)) {
-        std::wstring n = name;
-        if (n == L"Everyone" || n == L"Todos") return L"todos";
-        if (n == L"Users" || n == L"Usuários") return L"usuários";
-        if (n == L"Administrators" || n == L"Administradores") return L"administradores";
-        if (n == L"SYSTEM" || n == L"SISTEMA") return L"sistema";
-        if (n == L"Authenticated Users" || n == L"Usuários autenticados") return L"usuários autenticados";
-        return n;
-    }
+    if (LookupAccountSidW(nullptr, sid, name, &nn, dom, &dn, &use)) return name;
     LPWSTR str = nullptr;
     std::wstring r = ConvertSidToStringSidW(sid, &str) ? str : Tr(L"(desconhecido)");
     if (str) LocalFree(str);
@@ -340,16 +343,18 @@ void Gather(Info& in) {
         in.sizeText = Tr(L"Calculando…");
     } else {
         unsigned long long sz = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        unsigned long long noDisco = nuvem::SoNaNuvem(fa.dwFileAttributes) ? 0 : OnDisk(sz, Cluster(p));
         in.headerSize = Human(sz);
-        in.sizeText = Thousands(sz) + Tr(L" bytes (") + Human(OnDisk(sz, Cluster(p))) + Tr(L" no disco)");
+        in.sizeText = Thousands(sz) + Tr(L" bytes (") + Human(noDisco) + Tr(L" no disco)");
         wchar_t app[260] = {}; DWORD n = 260;
         const wchar_t* ext = PathFindExtensionW(p.c_str());
         if (*ext && SUCCEEDED(AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME, ext, L"open", app, &n))) in.openWith = app;
         else in.openWith = Tr(L"Nenhum aplicativo");
     }
-    // permissões: tenta abrir para escrita sem mexer em nada
+    // permissões: tenta abrir para escrita sem mexer em nada (em arquivo só na nuvem, sem hidratá-lo)
     DWORD acc = in.dir ? FILE_ADD_FILE : FILE_WRITE_DATA;
-    HANDLE hf = CreateFileW(p.c_str(), acc, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, in.dir ? FILE_FLAG_BACKUP_SEMANTICS : 0, nullptr);
+    DWORD flags = in.dir ? FILE_FLAG_BACKUP_SEMANTICS : (nuvem::SoNaNuvem(fa.dwFileAttributes) ? FILE_FLAG_OPEN_REPARSE_POINT : 0);
+    HANDLE hf = CreateFileW(p.c_str(), acc, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, flags, nullptr);
     in.canWrite = hf != INVALID_HANDLE_VALUE;
     if (hf != INVALID_HANDLE_VALUE) CloseHandle(hf);
     GatherPerms(in);

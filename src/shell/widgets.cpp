@@ -6,6 +6,7 @@
 // O tempo vem do Open-Meteo (sem chave), a cada 15 min, para a cidade em ajustes.txt (padrão: a do fuso do Windows, comum/cidade_padrao.h);
 // a última resposta fica em %APPDATA%\Shell\tempo.json para aparecer já ao ligar.
 #include "shell.h"
+#include "../comum/temperatura.h"
 #include "../comum/fonte_cjk.h" // a reserva para coreano, japonês e chinês
 #include "../comum/cidade_padrao.h"
 #include "../menu/context_menu.h"
@@ -67,6 +68,10 @@ std::wstring City() { static cidade::Padrao def; return shell::Setting(L"tempoCi
 
 // Para a Siri (issue #38: ela não sabia nada do PC): a condição do código WMO do Open-Meteo, em inglês (o modelo responde
 // no idioma da pergunta)
+// a temperatura na unidade escolhida (Ajustes > Barra de menus > Temperatura; issues #247 e #264)
+static bool UnidadeF() { return temperatura::Fahrenheit(shell::Setting(L"temperatura", L"auto")); }
+static float TF(float c) { return temperatura::Mostra(c, UnidadeF()); }
+
 std::wstring widgets::ResumoTempo() {
     Weather w;
     { std::lock_guard<std::mutex> lk(g_mx); w = g_wx; }
@@ -76,7 +81,8 @@ std::wstring widgets::ResumoTempo() {
                         : c <= 57 ? L"drizzle" : c <= 67 ? L"rain" : c <= 77 ? L"snow" : c <= 82 ? L"rain showers"
                         : c <= 86 ? L"snow showers" : L"thunderstorm";
     wchar_t b[300];
-    swprintf_s(b, L"Weather now in %ls: %.0f°C, %ls; today's high %.0f°C, low %.0f°C.", City().c_str(), w.temp, cond, w.hi, w.lo);
+    const wchar_t* u = UnidadeF() ? L"°F" : L"°C";
+    swprintf_s(b, L"Weather now in %ls: %.0f%ls, %ls; today's high %.0f%ls, low %.0f%ls.", City().c_str(), TF(w.temp), u, cond, TF(w.hi), u, TF(w.lo), u);
     return b;
 }
 
@@ -464,8 +470,8 @@ void WorldOne(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1StrokeStyle
     std::wstring dia = dayDiff > 0 ? Tr(L"Amanhã") : dayDiff < 0 ? Tr(L"Ontem") : Tr(L"Hoje");
     long long ad = diff < 0 ? -diff : diff;
     wchar_t b[24];
-    if (ad % 60) swprintf_s(b, L"%ls%lld:%02lld H", diff < 0 ? L"−" : L"+", ad / 60, ad % 60);
-    else swprintf_s(b, L"%ls%lld H", diff < 0 ? L"−" : L"+", ad / 60);
+    if (ad % 60) swprintf_s(b, Tr(L"%ls%lld:%02lld H"), diff < 0 ? L"−" : L"+", ad / 60, ad % 60);
+    else swprintf_s(b, Tr(L"%ls%lld H"), diff < 0 ? L"−" : L"+", ad / 60);
     if (junto) Txt(dc, br, dia + L", " + b, 10, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - col / 2, y + 18, cx + col / 2, y + 33), sub);
     else {
         Txt(dc, br, dia, 10, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - col / 2, y + 18, cx + col / 2, y + 33), sub);
@@ -495,18 +501,18 @@ void PaintWorld(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1StrokeSty
 void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, float h, bool dark) {
     Weather wx; { std::lock_guard<std::mutex> lk(g_mx); wx = g_wx; }
     if (!dark) Sky(dc, w, h, wx.ok ? wx.code : 0, wx.ok ? wx.day : true);
-    std::wstring city = City();
+    std::wstring city = Tr(City());  // a cidade padrão (inglês, cidade_padrao.h) no idioma do WacOS
     wchar_t b[64];
     if (w < SMALL + 1) {  // pequeno: a cidade, a temperatura grande e, embaixo, o ícone, a condição e a máxima/mínima
         dc->PushAxisAlignedClip(D2D1::RectF(0, 0, w - 12, h), D2D1_ANTIALIAS_MODE_ALIASED);
         Txt(dc, br, city, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(16, 12, 400, 30), WHITE);
         dc->PopAxisAlignedClip();
-        if (wx.ok) swprintf_s(b, L"%ld°", lround(wx.temp)); else wcscpy_s(b, L"--°");
+        if (wx.ok) swprintf_s(b, L"%ld°", lround(TF(wx.temp))); else wcscpy_s(b, L"--°");
         Txt(dc, br, b, 40, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(13, 30, w, 80), WHITE, true);
         if (!wx.ok) return;
         DrawIcon(dc, br, IconOf(wx.code, wx.day), 27, 104, 18, dark);
         Txt(dc, br, ConditionOf(wx.code, wx.day), 12, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(16, 118, w - 10, 136), WHITE);
-        swprintf_s(b, Tr(L"Máx.: %ld° Mín.: %ld°"), lround(wx.hi), lround(wx.lo));
+        swprintf_s(b, Tr(L"Máx.: %ld° Mín.: %ld°"), lround(TF(wx.hi)), lround(TF(wx.lo)));
         Txt(dc, br, b, 12, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(16, 136, w - 10, 154), WHITE);
         return;
     }
@@ -524,7 +530,7 @@ void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, flo
         }
         if (f) f->Release();
     }
-    if (wx.ok) swprintf_s(b, L"%ld°", lround(wx.temp)); else wcscpy_s(b, L"--°");
+    if (wx.ok) swprintf_s(b, L"%ld°", lround(TF(wx.temp))); else wcscpy_s(b, L"--°");
     Txt(dc, br, b, 44, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, D2D1::RectF(14, 32, 200, 86), WHITE, true);
     if (!wx.ok) {
         Txt(dc, br, Tr(L"Buscando o tempo…"), 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(0, 110, w, 140), C(1, 1, 1, 0.7f));
@@ -532,7 +538,7 @@ void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, flo
     }
     DrawIcon(dc, br, IconOf(wx.code, wx.day), w - 26, 24, 22, dark);
     Txt(dc, br, ConditionOf(wx.code, wx.day), 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, D2D1::RectF(120, 38, w - 17, 56), WHITE);
-    swprintf_s(b, Tr(L"Máx.: %ld° Mín.: %ld°"), lround(wx.hi), lround(wx.lo));
+    swprintf_s(b, Tr(L"Máx.: %ld° Mín.: %ld°"), lround(TF(wx.hi)), lround(TF(wx.lo)));
     Txt(dc, br, b, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, D2D1::RectF(120, 57, w - 17, 75), WHITE);
     // próximas horas: 6 no médio, 18 (três fileiras) no grande
     double now = (double)time(nullptr);
@@ -549,7 +555,7 @@ void PaintWeather(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float w, flo
             swprintf_s(b, L"%dh", LocalMinuteOfDay(hr.t, wx.utcOffset) / 60);
             Txt(dc, br, b, 11, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - 30, 92 + dy, cx + 30, 108 + dy), C(1, 1, 1, 0.75f));
             DrawIcon(dc, br, IconOf(hr.code, hr.day), cx, 125 + dy, 21, dark);
-            swprintf_s(b, L"%ld°", lround(hr.temp));
+            swprintf_s(b, L"%ld°", lround(TF(hr.temp)));
             Txt(dc, br, b, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, D2D1::RectF(cx - 30, 144 + dy, cx + 30, 162 + dy), WHITE);
         }
     }
@@ -869,6 +875,9 @@ void SaveCell(const Widget& w) {
 
 void Position(Widget& wd, bool reset, bool animate = false) {
     Grid g = GridNow(wd.wnd);
+    // Um widget largo ocupa duas colunas reais, incluindo o espaço extra de PassoX.
+    // Assim suas bordas continuam alinhadas às de dois widgets pequenos na mesma grade.
+    wd.w = Cols(wd) == 2 ? SMALL + PassoX(g) : SMALL;
     int rc = -1, row = -1, a, b;
     std::wstring saved = reset ? L"" : shell::Setting((std::wstring(L"widget.") + wd.id).c_str(), L"");
     wd.rc = -1;
@@ -928,7 +937,11 @@ void Click(Widget& wd) {
         target = url.c_str(); break;
     }
     case K_CLOCK: case K_WORLD: target = L"ms-clock:"; break;
-    case K_CALENDAR: target = L"outlookcal:"; break;
+    case K_CALENDAR: {  // o app Calendário do WacOS (o "outlookcal:" dá erro sem o Outlook)
+        std::wstring app = shell::dir + L"\\" EXE_CALENDAR;
+        if (GetFileAttributesW(app.c_str()) != INVALID_FILE_ATTRIBUTES) { shell::Abrir(L"open", app.c_str(), nullptr, shell::dir.c_str(), SW_SHOWNORMAL); return; }
+        target = L"outlookcal:"; break;
+    }
     }
     if (target) shell::Abrir(L"open", target, nullptr, nullptr, SW_SHOWNORMAL);
 }
@@ -957,9 +970,13 @@ void Menu(Widget* wd, POINT pt) {  // wd nulo: "Editar Widgets…" da mesa (só 
     HWND fg = GetForegroundWindow();
     DWORD ft = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
     bool att = ft && ft != me && AttachThreadInput(me, ft, TRUE);
+    // visível só enquanto o menu está aberto: sempre visível, o Windows passava o foco para ela ao minimizar
+    // a janela da frente, e o teclado ia para uma janela invisível (#199)
+    ShowWindow(g_menuOwner, SW_SHOWNA);
     SetForegroundWindow(g_menuOwner);
     if (att) AttachThreadInput(me, ft, FALSE);
     int id = ctxmenu::ShowItems(g_menuOwner, pt, items);
+    ShowWindow(g_menuOwner, SW_HIDE);
     if (id == 3) {
         std::wstring exe = shell::dir + L"\\" EXE_WEATHER;
         shell::Abrir(L"open", exe.c_str(), L"--meu-local", shell::dir.c_str(), SW_SHOWNORMAL);
@@ -1138,7 +1155,7 @@ void widgets::Create(HINSTANCE hi) {
     RegisterClassW(&gc);
     g_ghost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, gc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
     g_ghostS.hwnd = g_ghost;
-    g_menuOwner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, tc.lpszClassName, L"", WS_POPUP | WS_VISIBLE, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
+    g_menuOwner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, tc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
     SetLayeredWindowAttributes(g_menuOwner, 0, 0, LWA_ALPHA);
     apps::ours.push_back(g_menuOwner);
     apps::ours.push_back(g_ghost);

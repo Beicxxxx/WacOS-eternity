@@ -1945,3 +1945,240 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
     Ajustes mostra uma nota dizendo que é ele que trava e como desligar. Traduções nos 11 idiomas.
   Não testado na tela.
   DESFAZER: reverter o commit e compilar.
+[2026-11-26 19:40] Issues #140, #138 e #150:
+  - #140 (depois do "Reiniciar o Liquid Glass" o vidro aparecia por um segundo e voltava o sólido): backdrop::Restart
+    agora limpa as janelas recusadas (capFailed) e o appRecusada; antes, logo depois do reinício, sem nenhuma captura
+    aberta, o vidro só via recusas e desistia de novo em 3 s. Testado no PC: reiniciado, o vidro real continua ligado.
+  - #140 e #138 (fosco sólido: Central de Notificações, segundo monitor): com "Efeitos de transparência" do Windows
+    desligado, o HostBackdropBrush vira cor sólida. O Shell escreve isso no shell.log e os Ajustes > Aparência mostram
+    um aviso com o botão "Ligar" (EnableTransparency = 1 e avisa o Windows). Traduções nos 11 idiomas.
+  - #150: Ajustes > Central de Controle > "Logo da barra de menus": Maçã ou Windows (logo_barra=windows, quatro quadrados).
+  DESFAZER: reverter o commit e compilar.
+[2026-11-26 20:10] Issues #141, #142, #143 e #138 (dos PRs #146, #147, #148 e #151 do 404-Page-Found, trazidos à mão):
+  - #141 (palco.cpp PlaceStrip): a faixa do Organizador só é reposicionada quando o retângulo, a visibilidade ou a
+    ordem mudaram; antes, a cada 1,5 s, o DWM recompunha a pilha e ela piscava.
+  - #142 (genio.cpp RealBack): a janela restaurada do Dock refaz o quadro e o conteúdo antes de a camada da animação
+    sair (espera 320 ms e 260 ms). Diferente do PR: SWP_ASYNCWINDOWPOS e sem RDW_UPDATENOW, para um app travado não
+    travar o Shell.
+  - #143 (macjanela.cpp WM_SHOWWINDOW): refaz o recorte e a barra ao mostrar a janela (cantos e semáforo na hora).
+  - #138 (notificacoes.cpp): o banner tem o vidro dele (g_hasBannerGlass) e CardGlass() não pinta o fundo sólido
+    quando o painel usa o vidro real.
+  Compilado (Shell e DLLs das janelas). Shell instalado e rodando; a DLL vai na build. Não visto na tela.
+  DESFAZER: reverter o commit e compilar.
+[2026-11-26 23:52] Issues #155 e #154:
+  - #155 (QuickTime não ia para a tela cheia com Cmd+F): no teclado do Mac o Cmd é a tecla Win e o Windows ficava com o
+    Win+F. O KeyHook (main.cpp) agora manda o Win+F e o Ctrl+Win+F (Ctrl+Cmd+F do Mac) para a janela do QuickTime
+    (QuickTimeJanela) quando ela está na frente, o mesmo aviso do botão de tela cheia. Outros apps não mudam.
+  - #154: dois controles novos na galeria da Central de Controle (Tela e Brilho): "HDR" (central.cpp AlternaHdr: liga ou
+    desliga a cor avançada do Windows nas telas que aceitam; sem tela HDR, abre os Ajustes de Tela) e "Ajustes de Tela".
+  Compilado e instalado (o Shell roda). Não testado: o HDR (esta tela não foi trocada) nem o atalho na tela.
+  DESFAZER: reverter o commit e compilar.
+[2026-11-27 14:15] Issues #173, #174, #160, #172 e PRs #177, #168, #167, #175, #178 (aplicados à mão, com crédito):
+  - #173 (main.cpp KeyHook): Win+A abre a nossa Central de Controle e Win+N a Central de Notificações (ShellAbrirPainel
+    9 e 10), no lugar das do Windows 11. Fora do modo nativo.
+  - #174 (paginas.cpp): Aparência avisa quando a Economia de energia do Windows está ligada (ela desliga a transparência
+    do Windows e o vidro fica sólido). launchpad.cpp: os nossos apps entram no Launchpad pelo exe da pasta do Shell
+    quando não há atalho no Menu Iniciar (rodando direto do zip, sem o WacOSSetup); abrem pelo exe (LApp::proprio).
+  - #160 (jogo.cpp): o modo jogo só tira o vidro real enquanto o jogo está NA FRENTE (jogo::VidroPausado); com o jogo
+    aberto e outro app ou a mesa na frente, o vidro real volta (o vidro comum ficava cinza no Dock e nos widgets).
+  - #172 (som.cpp): o volume mudado fora do Shell (botões/roda do fone, teclado que fala direto com o driver) mostra o
+    aviso de volume do Mac (IAudioEndpointVolumeCallback; as mudanças do Shell levam o contexto CTX_SHELL e não contam;
+    troca de saída registra de novo). Ajuste aviso_volume_fora=0 desliga. O aviso do Windows pode aparecer junto.
+  - PR #177 (KongGithubDev, issue #126): a barra de menus continua escondida no monitor do app em tela cheia quando
+    outro monitor tem o foco.
+  - PR #168 (404-Page-Found, issue #161): nome dos ícones da mesa escuro sobre papel de parede claro.
+  - PR #167 (404-Page-Found, issue #159): Experimental > "Ocultar menções ao Windows" (Sobre); traduzido nos 11 idiomas.
+  - PR #175 (eagle-233): miniaturas das janelas minimizadas no Dock não piscam na ampliação.
+  - PR #178 (Jop3r): bateria dos dispositivos Bluetooth na barra de menus (desligado por padrão).
+  Compilado (Shell e Ajustes). NÃO instalado nem testado na tela: o Shell em Rust estava rodando (teste da sessão do Rust).
+  DESFAZER: reverter o commit e compilar.
+[2026-11-27 14:38] Issue #170: linha do Chrome 158.0.8127.37 na tabela g_ganchos (macjanela.cpp) do gancho das abas
+  (tabela 0x103506d8, slot 123, função 0x3706430, mesma assinatura da 157), medida pela sessão do Rust sem o .pdb e
+  testada lá (botões do Mac no Chrome, nenhum programa caiu). Compilado (DLLs das janelas); a DLL vai na próxima build.
+  DESFAZER: apagar a linha do Chrome 158 em g_ganchos e compilar (build.cmd janelas).
+[2026-11-27 14:41] Issue #176 (rolagem dos Ajustes atrasada, tela de 120 Hz): ajustes/main.cpp T_ANIM: a rolagem cobre 45%
+  do que falta a cada 15 ms (antes 30%): assenta em ~70 ms em vez de ~200 ms. Compilado; não visto na tela (a sessão do
+  Rust estava trocando o Shell).
+  DESFAZER: voltar o 0.55 para 0.7 em std::pow(...) no T_ANIM de ajustes/main.cpp e compilar.
+[2026-11-27 14:56] Achados do teste ao vivo do Rust (c450c32), trazidos para o C++:
+  - dock.cpp UpdateThumbs: a janela das miniaturas (que desde o PR #175 cobre a faixa inteira) engolia os cliques dos
+    outros programas logo acima do Dock (HTTRANSPARENT só vale para a mesma thread). Agora tem região só nas miniaturas
+    (SetWindowRgn, refeita só quando os retângulos mudam).
+  - main.cpp KeyHook: Win+A/Win+N engolem também a repetição da tecla segurada (antes ela passava e a central do Windows
+    abria junto).
+  Compilado; não testado na tela (o Shell em Rust estava no ar).
+  DESFAZER: reverter o commit e compilar.
+[2026-11-27 15:34] Mais achados do teste ao vivo do Rust (dd6aee0), trazidos para o C++:
+  - macjanela.cpp ToggleZoom (botão verde): numa janela de barra própria maximizada (Claude, Electron), logo depois do
+    SW_RESTORE o DWM ainda devolvia a moldura da maximizada e o topo da ampliada caía em y=0, atrás da barra de menus; o
+    Windows gravava isso como posição normal. Agora as bordas são lidas antes do SW_RESTORE e o topo é o da área útil;
+    ao desfazer, o tamanho de antes nunca começa acima da área útil.
+  - indice.cpp: a primeira atualização depois da carga dobrava a capacidade dos nomes (shrink_to_fit seguido de +=);
+    agora reserva só o que falta, com ~1,5% de folga.
+  - central.cpp: as linhas do detalhe Wi-Fi/Bluetooth usam g_tfDet (à esquerda e no meio da altura) em vez do g_tfTile
+    (centrado e no alto).
+  Compilado (Shell e DLLs das janelas). Não testado na tela.
+  DESFAZER: reverter o commit e compilar.
+[2026-11-27 16:02] Issue #144 (After Effects: o menu do app abre na barra de menus, mas o item escolhido não faz nada):
+  menubar.cpp: cada item lido do menu do app guarda o menu e a posição (g_itens; o ID no nosso menu é 0x40000000 + o
+  índice). Escolhido o item, MandaComando (numa thread) manda WM_MENUSELECT do item e o de menu fechado e depois
+  WM_MENUCOMMAND (posição + menu) quando o menu é MNS_NOTIFYBYPOS, ou WM_COMMAND com o ID de verdade nos outros, como o
+  Windows faz. Antes ia sempre WM_COMMAND com o ID, que os menus por posição ignoram (e lá os IDs costumam ser 0).
+  Compilado; não testado (sem After Effects aqui; o Shell em Rust estava no ar).
+  DESFAZER: reverter o commit e compilar.
+[2026-11-27 16:35] BETA-TEST, lado do C++ (o lado Rust é o commit 55fe08c do branch claude/rust-port-teste-23da8b):
+  - ajustes/paginas.cpp, Experimental: grupo "BETA-TEST" com "Usar a edição em Rust" (sempre desligado aqui). Ligar
+    pergunta (OK/Cancelar) e roda, solto, Programs\WacOS-Rust\bin\WacOSTroca.exe --para-rust, ou, sem a edição
+    instalada, <bin>\WacOSTroca.exe --instalar --para-rust. Mostra o motivo da última volta automática
+    (ultima_volta= no %APPDATA%\Shell\beta.txt). Textos (12) copiados do bloco BETA-TEST da edição Rust, 11 idiomas.
+  - setup/main.cpp: a atualização, com Programs\WacOS-Rust instalado e o beta em edicao=cpp, roda solto o WacOSTroca
+    --instalar novo (atualiza o Rust pela mesma release). A desinstalação roda antes WacOSTroca --para-cpp (se o beta
+    estiver no Rust) e no fim apaga as tarefas WacOS-Rust, a chave de desinstalação WacOS-Rust e a pasta.
+  - tools/publicar.ps1: copia o WacOSTroca.exe da dist da edição Rust para bin\ e sobe WacOS-Rust.zip como asset da
+    mesma release (-RustDist; padrão: rust-teste\dist ou a do worktree). tools/empacotar.ps1 leva o WacOSTroca.exe.
+  - Vigia de reinício do Shell: o C++ não tem (nada a mudar).
+  Compilado (Ajustes e WacOSSetup). Nada publicado. Não testado: a troca ao vivo é o próximo teste, com o usuário.
+  DESFAZER: reverter o commit e compilar (build.cmd ajustes e build.cmd setup).
+[2026-11-27 16:37] Pedido do usuário (print da janela "Your system has run out of application memory"): memoria.cpp só
+  abre o Forçar Encerrar na pressão crítica com o ajuste aviso_memoria=1 (padrão 0); a limpeza de memória continua. O
+  mesmo no Rust (memoria.rs). Compilado; WacOSShell.exe copiado para a instalação (o C++ estava parado, o Rust no ar).
+  DESFAZER: tirar o shell::Setting(L"aviso_memoria"...) da condição em memoria.cpp e compilar.
+[2026-11-27 16:38] BETA-TEST no WacOSSetup, respostas da sessão do Rust:
+  - Instalar/Atualizar com o beta no Rust (edicao=rust): roda antes WacOSTroca --para-cpp (os dois Shells se chamam
+    WacOSShell.exe e o --sair daqui fecharia o do Rust sem devolver a tarefa do login); na atualização, o WacOSTroca
+    novo roda depois com --instalar --para-rust (g_betaVolta), e o beta continua.
+  - Desinstalar: WacOSTroca --desinstalar limpa o que é da edição Rust (processos, tarefas, ProgIDs WacOSRust, Abrir
+    com, atalhos) antes de apagar a pasta; sem ele, ao menos as tarefas (incluindo "WacOS-Rust volta automatica").
+  Compilado. Não testado.
+  DESFAZER: reverter o commit e compilar (build.cmd setup).
+[2026-11-27 18:20] Travadas nos apps (pedido do usuário): Chrome, Claude, Discord, WhatsApp e outros estavam com até 10
+  cópias da WacOSWindow.dll carregadas (1 do C++ e 9 da edição Rust, uma por build instalada nos testes; ficam presas
+  no app, PIN). Só o OwnerProc tirava os ganchos da thread (ShowProc/MenuShowEvent) de uma cópia velha; nos apps de
+  barra própria (modo leve) nada tirava, e cada cópia velha seguia pedindo ao Shell a foto de fechar (até 150 ms
+  cada) em toda janela que se escondia, além do vigia das travadas (EnumWindows a cada 700 ms) por cópia.
+  macjanela.cpp: Velha() compara o caminho desta cópia com o do mapa (gancho_mapa.h); velha, ShowProc e
+  MenuShowEvent tiram os próprios ganchos da thread e o vigia para de varrer. Sem mapa (Shell fechado): como antes.
+  A carregadora não mudou (mesmo hash). Compilado (build.cmd janelas). Não instalado: as cópias que já estão nos apps
+  só saem fechando e abrindo esses apps.
+  DESFAZER: tirar Velha() e as três chamadas dela em macjanela.cpp e compilar (build.cmd janelas).
+[2026-11-27 18:20] Travadas (2): o Ableton com 15 GB deixa a RAM em 4-12% livre e a pressão vai e volta. A cada subida
+  a limpeza de memória esvaziava as páginas do PRÓPRIO Shell, que iam para o disco: a sentinela pegou a interface
+  parada 1968 ms no BitBlt do papel de parede da mesa (mesa.cpp Paint). E a limpeza repetia 3 vezes em 1 min.
+  memoria.cpp: Purge não mexe mais no conjunto de trabalho do Shell (a GPU e os apps em soneca continuam); no
+  máximo uma limpeza por minuto, menos quando a pressão vai para crítica. Compilado e instalado (Shell reiniciado).
+  DESFAZER: devolver SetProcessWorkingSetSizeEx(GetCurrentProcess(), -1, -1, 0) em Purge e tirar o ultimaLimpeza do
+  Tick em memoria.cpp; compilar (build.cmd shell).
+[2026-11-27 18:45] PRs #186 e #187 aplicados e aviso do BETA-TEST:
+  - PR #186 (issue #184), central.cpp: botão Anterior da Central de Controle ganhou área de clique; Próxima/Anterior
+    recusados pela sessão de mídia (navegadores) mandam a tecla de mídia do Windows.
+  - PR #187 (issue #179): Dock com ocultar=desligado (nunca aparece, sem reserva) e barra de menus com
+    barra_desligada=1 (Ajustes > Central de Controle). Ajuste meu: a barra só volta sozinha quando foi o
+    barra_desligada que a escondeu (g_desligouBarra); o PR a mostrava sempre que estivesse escondida. Textos nos 11 idiomas.
+  - main.cpp AvisoBetaRust: 20 s depois do Shell abrir, uma vez (aviso_beta_rust=1), alerta do Mac no idioma do WacOS
+    contando que a edição em Rust está em Ajustes > Experimental > BETA-TEST ("Abrir Ajustes" / "Agora não"). Não
+    aparece sem WacOSTroca.exe na instalação, para quem já tem %APPDATA%\Shell\beta.txt, com jogo ou tela cheia na
+    frente (tenta a cada 30 s). alertas::Confirm ganhou o texto do outro botão e devolve false com outro alerta aberto.
+  Compilado (Shell e Ajustes).
+  DESFAZER: reverter o commit e compilar (build.cmd shell e build.cmd ajustes).
+[2026-11-27 20:05] Discord (bug-reports "Pecofence Error", achado do valenve): com o Explorador no fundo, a mesa do
+  Shell subia a cada 500 ms sempre que havia QUALQUER janela entre ela e a mesa do Explorador (as cercas do
+  PecoFence/Fences ficam ali), e o PecoFence subia de volta: as duas piscando sem fim. mesa.cpp: só volta para cima
+  quando a nossa mesa ficou ABAIXO da do Explorador (Win+D...). Compilado (build.cmd shell), não instalado.
+  DESFAZER: voltar a condição para GetWindow(ed, GW_HWNDPREV) != p->h em mesa.cpp e compilar.
+[2026-11-28 12:10] Issues e PRs de 28/11:
+  - PR #223 (issue #218): Ilha, capa do álbum um disco atrasada no Apple Music (ilha.cpp; aplicado como veio).
+  - PR #232: chinês simplificado, 165 textos (idioma_zh.inc).
+  - PRs #224 e #225 + issues #195/#197: Premiere Pro, VLC e GeForce NOW fora da DLL das janelas (janelas.cpp
+    EXCLUDED_EXE). Juntei os dois PRs à mão (mexiam na mesma linha).
+  - Issue #235: Finder e Ajustes com DWMWA_CAPTION_COLOR = nenhuma (ou a cor da barra lateral, se o Windows recusar):
+    com a cor de destaque nas barras de título ligada no Windows, o topo da barra lateral ficava azul. Não testado
+    (no PC a opção está desligada).
+  - Issue #234: fonte_cjk.h registra as listas CJK sem idioma (o DirectWrite só usava com o texto no mesmo idioma).
+  - Issue #207: com o Explorador no fundo (padrão) o Shell não roda mais os apps de inicialização: o Explorador que o
+    Shell abre como shell já roda (abriam duas vezes).
+  Compilado (build.cmd e build.cmd janelas). Não instalado.
+  DESFAZER: reverter o commit e compilar (build.cmd e build.cmd janelas).
+[2026-11-28 16:10] Issues novos depois da build-57 (C++ e Rust):
+  - #199 (interface parada): no login com o Shell registrado, StartExplorer esperava até 16,5 s pela mesa do Explorador
+    na thread da interface (a sentinela do log do usuário pegou 16453 ms). Chamado pelo Tick agora espera numa
+    thread (mesa.cpp / mesa.rs); ao sair e no vigia continua esperando (o processo pode acabar antes).
+  - #237: ícone fixado na barra de menus guardado como "@programa" (+ "#{GUID}" se tiver) em vez da dica; apps que
+    trocam a dica (Vikey) não voltam mais para a setinha. As chaves antigas (dica) continuam valendo (menubar).
+  - #236: Ajustes do Sistema lembra posição e tamanho (%APPDATA%\Shell\ajustes-janela.txt, fora do ajustes.txt).
+  - #240: clicar em Multicor gravava "azul" (a bolinha pulava para o azul); agora grava "multicor" (a cor continua azul).
+  - #233: o vigia registra o código de saída quando o Shell some sem sair direito.
+  - #238 (só Rust): a edição em Rust não tem tools\, então a Atualização de Software ficava "desconhecida"/"não deu
+    para conferir". Confere e atualiza pela instalação normal (Programs\WacOS, WacOSSetup --atualizar).
+  Compilado (build.cmd shell, build.cmd ajustes; build-rust.ps1 -Zip). Não instalado.
+  DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.
+[2026-11-28 22:30] Issues da noite de 28/11 (C++ e Rust):
+  - #199 (interface "trava" depois de minimizar): as janelas donas dos menus do Dock, da barra de menus e dos widgets
+    eram WS_VISIBLE (invisíveis, em -32000). Ao minimizar a janela da frente o Windows passava o foco para uma delas
+    (o log do usuário: "frente: ShellWidgetsRelogio") e o teclado ia para uma janela invisível. Agora ficam escondidas
+    e só aparecem (SW_SHOWNA) enquanto o menu está aberto (dock, menubar, widgets).
+  - #205: encaixe nos cantos de baixo com janela de tamanho mínimo maior que o quarto (Finder: 640x420 pt) crescia para
+    baixo e saía da tela. Encostada na borda de baixo/direita, a janela sobe/vai para a esquerda até caber
+    (encaixe.cpp Place e o MacJanelaEncaixar da DLL; encaixe.rs e mj5.rs).
+  - #246: "Sobre o Firefox"/Zen com o conteúdo deslocado até mover a janela: depois do SWP_FRAMECHANGED do anexar,
+    janelas Mozilla* ganham 1 px de movimento e voltam (macjanela.cpp Attach; mj5.rs attach).
+  Compilado (build.cmd shell, build.cmd janelas; build-rust.ps1 -Zip). Não instalado, não testado ao vivo.
+  DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.
+[2026-11-29 09:30] Issues e PRs de 29/11 (C++ e Rust):
+  - PRs mesclados no main: #262 (widget do calendário abre o Calendário do WacOS, Wallpaper Engine fora do Modo Jogo,
+    clique no aviso do Thunderbird/Firefox abre o app, ícones só pequenos ampliados, cantos dos ícones quadrados no Dock),
+    #263 (faixa dos botões no Chromium só onde desenha; sem piscar os botões do Windows), #270 (papel de parede animado:
+    ícones do Explorador escondidos, nomes claros/escuros), #271 (números do Monitor de Atividade no formato do idioma),
+    #272 (textos e nomes dos apps traduzidos). No Rust: #262, #263, #271 e a lista de nomes do #272; dicionários
+    sincronizados. #270, #203, #194, #196 e #227 ainda só no C++.
+  - #248: o gancho das barras não entrava se a NOSSA mesa (ou outra janela do Shell em tela cheia) estivesse na frente
+    (QUNS_BUSY). Janela do próprio Shell na frente não conta mais; quando bloqueia, o log diz o estado e quem está na frente.
+  - #250: o truque do Alt (keybd_event Alt+vkE8) só quando o SetForegroundWindow falha (TrazPraFrente / traz_pra_frente):
+    as teclas falsas chegavam ao Noctty como "@".
+  - #268/#254: app aberto pelo Spotlight ou pelo Ctrl+Shift+Esc voltava para trás. apps::EsperaAbrir: a primeira janela de
+    app que aparece nos 8 s seguintes fica na frente por 1,5 s (para se o usuário clicar).
+  - #258: o ajustes.txt grava só as chaves mudadas por cima do arquivo relido (Shell C++ e Rust): linhas à mão, de
+    outro app ou da outra edição não somem mais.
+  - #259: ícone da barra lateral dos Ajustes centrado na linha (Tahoe: 32 px).
+  - #257: nos idiomas ko/ja/zh, altura e linha de base uniformes pela fonte do formato (cjk::Format / cjk::format).
+  - #269: o volume (Central de Controle e menu de som) gravado numa thread, só o último valor, com a marca do Shell.
+  - #266: Finder em colunas: a roda sobre a coluna da pasta aberta ativa essa coluna e rola ela.
+  - #247/#264: temperatura=auto|c|f (Ajustes > Barra de menus > Temperatura). Automático segue a região do Windows.
+    Widgets e app Tempo convertem na hora de mostrar (comum/temperatura.h, comum/src/temperatura.rs).
+  Compilado (build.cmd, build.cmd janelas, cargo check). Não testado ao vivo.
+  DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.
+
+[2026-11-29 21:30] Build-60 (rodada de issues e PRs; C++ em main, Rust em claude/rust-port-teste-23da8b)
+  - PRs mesclados aqui (não no GitHub ainda): #285 (brilho dos nomes da mesa fora da thread da interface; #278/#298),
+    #293 (pecofence_compat=1), #294 (Finder: ordem por letra da unidade, #210), #289 (Finder nasce na área útil),
+    #290 (Dock abre o Finder com só janelas do Explorador), #291 (widget largo alinhado à grade), #277 (vietnamita).
+  - #300: Terminal colava duas vezes com Ctrl+V (o 0x16 do WM_CHAR ia ao PSReadLine); o WM_CHAR de um Ctrl+letra
+    já tratado não vai mais ao shell.
+  - #297: Mostrar Mesa (canto ativo / Win+D) devolve a janela que estava na frente para a frente depois de restaurar.
+  - #283: tema Mac OS X (Leopard): a fonte padrão do Shell, dos apps, do menu de contexto, das dicas e do Finder é a
+    Lucida Sans Unicode (vale ao abrir o Shell/app de novo).
+  - #276: vidro real com papel de parede animado: o ritmo das montagens só do papel de parede se ajusta ao tempo da
+    montagem (33 ms a 1 s); log "vidro real: papel de parede animado em ritmo lento/normal".
+  - #281: PeaZip (peazip.exe, pea.exe) fora da barra do Mac.
+  - #292: a busca dos Ajustes procura também os títulos, rótulos, descrições e opções de cada painel.
+  - #302: Finder > Ajustes: "Enter Abre o Item (F2 Renomeia)" (opcoes.txt enterAbre=1).
+  - #208: Finder: arquivos soltos sobre um .exe/.bat/.cmd/.lnk/.ps1/... abrem nele (alvo de soltar do Windows).
+  Compilado (build.cmd). Não testado ao vivo.
+  DESFAZER: reverter os commits (main e claude/rust-port-teste-23da8b) e compilar de novo.
+
+[2026-11-29 22:40] Build-60, porte para o Rust (commit 6f119d3 em claude/rust-port-teste-23da8b)
+  - As mesmas correções (#300 #297 #283 #276 #281 #292 #302 #208) e os PRs #285 #289 #290 #291 #293 #294 #277.
+  - Junto, o porte que faltava do PR #270 (cor dos nomes sobre papel de parede animado, ícones do Explorador
+    escondidos atrás da mesa transparente), já com a medida fora da thread da interface (#285).
+  - Dicionários do src/comum do worktree sincronizados com o main (com o vietnamita; build.rs lê "vi").
+  Compilado (cargo build --release --workspace). Não testado ao vivo. Nada enviado ao GitHub.
+  DESFAZER: git revert 6f119d3 no worktree e compilar de novo.
+
+[2026-11-29 23:20] Dock sem travar com pouca memória (C++ em main, Rust 97607f9)
+  - memoria.cpp / memoria.rs: memória mínima garantida para o Shell (SetProcessWorkingSetSizeEx, HARDWS_MIN):
+    memoria_reservada=<MB>, padrão 200 (150 em PC de até 8 GB, 100 em até 4 GB; 0 desliga). Log "memoria: N MB do
+    Shell garantidos na RAM".
+  - Prioridade do processador ABOVE_NORMAL fora do modo jogo (jogo.cpp/jogo.rs: antes voltava para NORMAL), prioridade
+    de memória normal, prioridade de GPU +2 nos dispositivos da interface e do vidro real.
+  - A limpeza na pressão alta/crítica não descarta mais a placa da interface nem a do vidro real (só a do gênio).
+  Compilado (build.cmd shell, cargo build --release --workspace). Não testado ao vivo.
+  DESFAZER: memoria_reservada=0 no ajustes.txt desliga a reserva; ou reverter os commits.

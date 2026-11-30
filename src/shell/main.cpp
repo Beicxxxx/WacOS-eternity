@@ -4,6 +4,8 @@
 #include "shell.h"
 #include "../comum/simbolos.h"
 #include "../comum/ajustes_arquivo.h"
+#include "../comum/idioma.h"
+#include "../comum/nuvem.h"
 #include "../menu/context_menu.h"
 #include <shlobj.h>
 #include <propkey.h>
@@ -262,6 +264,17 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
                 g_winCombo = g_winEaten = true;
                 PostMessageW(g_msg, k->vkCode == VK_TAB ? WM_APP_MISSION : WM_APP_SETTINGS, 0, 0);
                 return 1;
+            } else if (!shell::nativo && g_winDown && down && (k->vkCode == 'A' || k->vkCode == 'N') &&
+                       GetAsyncKeyState(VK_SHIFT) >= 0 && GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_MENU) >= 0) {
+                // issue #173: Win+A abre a nossa Central de Controle e Win+N a Central de Notificações (no lugar das
+                // Configurações Rápidas e da central do Windows 11). A repetição da tecla segurada também é engolida:
+                // com o "!g_winCombo" ela passava para o Windows e abria a central dele junto (achado no teste do Rust)
+                if (!g_winCombo) {
+                    static UINT openPanel2 = RegisterWindowMessageW(L"ShellAbrirPainel");
+                    PostMessageW(g_msg, openPanel2, k->vkCode == 'A' ? 9 : 10, 0);
+                }
+                g_winCombo = g_winEaten = true;
+                return 1;
             } else if (!shell::nativo && g_winDown && down && (k->vkCode == VK_LEFT || k->vkCode == VK_RIGHT) && GetAsyncKeyState(VK_CONTROL) >= 0 &&
                        GetAsyncKeyState(VK_SHIFT) >= 0 && GetAsyncKeyState(VK_MENU) >= 0) {
                 // Win+←/→: metade da tela (o encaixe do Windows fica desligado enquanto o Shell roda: encaixe.cpp)
@@ -295,6 +308,14 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
                 // Win+Q encerra o app da frente, Win+H oculta, Win+W fecha a janela (como Cmd no Mac). Segurando o
                 // Win, cada toque vale de novo; a repetição da tecla segurada não conta
                 if (g_macKeyVk != k->vkCode) PostMessageW(g_msg, WM_APP_MACKEY, k->vkCode, 0);
+                g_macKeyVk = k->vkCode;
+                g_winCombo = g_winEaten = true;
+                return 1;
+            } else if (g_macKeys && g_winDown && down && k->vkCode == 'F' && GetAsyncKeyState(VK_SHIFT) >= 0 && GetAsyncKeyState(VK_MENU) >= 0 &&
+                       [] { wchar_t c[32] = {}; HWND f = GetForegroundWindow(); return f && GetClassNameW(f, c, 32) && !wcscmp(c, L"QuickTimeJanela"); }()) {
+                // issue #155: Cmd+F e Ctrl+Cmd+F (Win+F e Ctrl+Win+F) põem o QuickTime em tela cheia; antes o Windows
+                // ficava com o Win+F (Hub de Comentários) e nada acontecia. O mesmo aviso que o botão de tela cheia manda.
+                if (g_macKeyVk != k->vkCode) PostMessageW(GetForegroundWindow(), WM_KEYDOWN, 'F', 1);
                 g_macKeyVk = k->vkCode;
                 g_winCombo = g_winEaten = true;
                 return 1;
@@ -425,20 +446,20 @@ static std::wstring SettingsPath() {
 // várias mudanças seguidas viram uma gravação só. Quem relê o arquivo (LoadSettings) e a saída do Shell esperam a fila.
 static std::mutex g_ajMx;
 static std::condition_variable g_ajCv;
-static std::map<std::wstring, std::wstring> g_ajMapa;  // os ajustes inteiros a gravar (os mais novos)
+// só as chaves mudadas (issue #258): a gravação relê o arquivo e aplica as mudanças por cima. Gravar o mapa inteiro da
+// memória apagava as linhas postas no arquivo depois de o Shell ler (à mão, por outro app ou por uma versão mais nova)
+static std::map<std::wstring, std::wstring> g_ajMapa;
 static bool g_ajTem = false, g_ajOcupado = false;
 static void EsperaAjustes() {
     std::unique_lock<std::mutex> l(g_ajMx);
     g_ajCv.wait_for(l, std::chrono::seconds(3), [] { return !g_ajTem && !g_ajOcupado; });
 }
 void shell::SetSetting(const wchar_t* key, const std::wstring& value) {
-    std::map<std::wstring, std::wstring> copia;
     AcquireSRWLockExclusive(&g_settingsLock);
     g_settings[key] = value;
-    copia = g_settings;
     ReleaseSRWLockExclusive(&g_settingsLock);
     // na thread de gravação, atômico (.tmp + troca): quem lê no meio não vê o arquivo vazio
-    { std::lock_guard<std::mutex> l(g_ajMx); g_ajMapa = std::move(copia); g_ajTem = true; }
+    { std::lock_guard<std::mutex> l(g_ajMx); g_ajMapa[key] = value; g_ajTem = true; }
     static std::once_flag umaVez;
     std::call_once(umaVez, [] {
         std::thread([] {
@@ -449,7 +470,10 @@ void shell::SetSetting(const wchar_t* key, const std::wstring& value) {
                     g_ajCv.wait(l, [] { return g_ajTem; });
                     m.swap(g_ajMapa); g_ajTem = false; g_ajOcupado = true;
                 }
-                ajarq::Gravar(SettingsPath(), m);
+                std::map<std::wstring, std::wstring> tudo;
+                if (!ajarq::Ler(SettingsPath(), tudo)) { AcquireSRWLockShared(&g_settingsLock); tudo = g_settings; ReleaseSRWLockShared(&g_settingsLock); }
+                for (auto& kv : m) tudo[kv.first] = kv.second;
+                ajarq::Gravar(SettingsPath(), tudo);
                 { std::lock_guard<std::mutex> l(g_ajMx); g_ajOcupado = false; }
                 g_ajCv.notify_all();
             }
@@ -503,6 +527,7 @@ bool shell::PastaProtegida(const std::wstring& path0) {
             if (igual) return true;
         }
     }
+    for (auto& c : nuvem::PastasOneDrive()) if (!_wcsicmp(c.caminho.c_str(), p.c_str())) return true;
     return false;
 }
 
@@ -975,10 +1000,20 @@ bool shell::NaoIncomodar(HMONITOR mon) {
 
 // Com mais de um monitor, só some o que está no monitor do app em tela cheia (a barra daquele monitor; o Dock
 // se ele estiver lá). Tela travada: tudo some.
+// Issue #126: the fullscreen window stays fullscreen when the user clicks an app on another monitor. It is no longer
+// the foreground window, but its monitor keeps its menu bar (and the Dock, if it is there) hidden until something on
+// that same monitor takes the foreground or the window leaves fullscreen.
+static HWND g_fsJanela;
 static void CheckFullscreen() {
     HWND fg = GetForegroundWindow();
     bool locked = bloqueio::Active();
     bool fs = !locked && IsFullscreen(fg);
+    if (fs) g_fsJanela = fg;
+    else if (!locked && g_fsJanela && fg != g_fsJanela && IsWindow(g_fsJanela) && IsFullscreen(g_fsJanela)
+             && (!fg || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(g_fsJanela, MONITOR_DEFAULTTONEAREST))) {
+        fg = g_fsJanela; fs = true;  // foreground is on another monitor: the fullscreen app is still there
+    }
+    else g_fsJanela = nullptr;
     HMONITOR fm = fs ? MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) : nullptr;
     {   // registro: quem fez o Dock e a barra de menus sumirem (uma vez por janela)
         static HWND visto;
@@ -990,14 +1025,14 @@ static void CheckFullscreen() {
         visto = fs ? fg : nullptr;
     }
     dock::SetFullscreen(locked || (fs && fm == dock::MonitorHandle()));
-    menubar::SetFullscreen(locked || fs, fm);
+    menubar::SetFullscreen(locked || fs, fm, fs ? fg : nullptr);
     ilha::SetFullscreen(locked);  // a ilha confere sozinha a tela cheia do monitor principal (jogo, vídeo, app)
 }
 
 static void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD, DWORD) {
     // maximizada por cima da barra/do Dock (issue #24): qualquer janela de topo (a conferência é barata e sai cedo)
     if (ev == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_WINDOW && !shell::nativo && h && GetAncestor(h, GA_ROOT) == h) limites::Maximizada(h);
-    if (ev == EVENT_OBJECT_LOCATIONCHANGE && (obj != OBJID_WINDOW || h != GetForegroundWindow())) return;
+    if (ev == EVENT_OBJECT_LOCATIONCHANGE && (obj != OBJID_WINDOW || (h != GetForegroundWindow() && h != g_fsJanela))) return;
     if (ev == EVENT_SYSTEM_FOREGROUND) { revelar::Foreground(h); jogo::Foreground(h); }
     CheckFullscreen();
 }
@@ -1204,6 +1239,10 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             std::wstring ocultar = shell::Setting(L"barra_ocultar", L"0");
             if (lastOcultar != L"?" && ocultar != lastOcultar) { menubar::Displays(); dock::ReloadSettings(); }
             lastOcultar = ocultar;
+            static std::wstring lastLogo = L"?";  // logo da barra (issue #150): maçã ou Windows
+            std::wstring logo = shell::Setting(L"logo_barra", L"apple");
+            if (lastLogo != L"?" && logo != lastLogo) menubar::Displays();
+            lastLogo = logo;
         }
         static int lastLang = -1;
         if (lastLang < 0) lastLang = idioma::Current();
@@ -1351,6 +1390,7 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         bloqueio::Lock();  // o bloqueio do Windows (a tela do WacOS saiu)
         return 0;
     case WM_APP_MONITOR:
+        apps::EsperaAbrir();  // a tecla foi engolida pelo gancho: o app aberto não ganhava a frente (issue #268)
         if (w == 1) shell::OpenForceQuit(false); else shell::OpenMonitor();
         return 0;
     case WM_APP_SWITCH: seletor::Step((int)(INT_PTR)w); return 0;
@@ -1394,6 +1434,35 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 int AjudanteRodar(const wchar_t* cmd);  // ajudante.cpp: --sair, --aplicar-cursor... (para os scripts do instalador)
+
+// Aviso do BETA-TEST (pedido do usuário, 27/11/2026): na primeira vez que esta versão abre (depois de atualizar),
+// um alerta do Mac no idioma do WacOS (o mesmo do Dock e da barra) conta que a edição em Rust pode ser testada em
+// Ajustes do Sistema > Experimental. Uma vez só (aviso_beta_rust=1). Espera: nada de jogo, tela cheia de outro
+// programa ou outro alerta na frente (tenta de novo a cada 30 s). Não aparece se a troca não existe nesta
+// instalação (sem WacOSTroca.exe) nem para quem já usou o beta (%APPDATA%\Shell\beta.txt).
+void CALLBACK AvisoBetaRust(HWND, UINT, UINT_PTR id, DWORD) {
+    if (shell::Setting(L"aviso_beta_rust", L"0") == L"1") { KillTimer(nullptr, id); return; }
+    wchar_t ad[MAX_PATH] = {};
+    GetEnvironmentVariableW(L"APPDATA", ad, MAX_PATH);
+    bool jaUsou = ad[0] && GetFileAttributesW((std::wstring(ad) + L"\\Shell\\beta.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
+    bool temTroca = GetFileAttributesW((shell::dir + L"\\WacOSTroca.exe").c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (jaUsou || !temTroca) { KillTimer(nullptr, id); shell::SetSetting(L"aviso_beta_rust", L"1"); return; }
+    KillTimer(nullptr, id);
+    SetTimer(nullptr, 0, 30000, AvisoBetaRust);  // a próxima tentativa, se esta não puder mostrar
+    if (jogo::Ativo()) return;
+    if (HWND fg = GetForegroundWindow()) {
+        DWORD pid = 0; GetWindowThreadProcessId(fg, &pid);
+        RECT r; MONITORINFO mi{ sizeof(mi) };
+        if (pid != GetCurrentProcessId() && GetWindowRect(fg, &r) && GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mi) &&
+            r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom) return;
+    }
+    if (!alertas::Confirm(Tr(L"O WacOS em Rust já pode ser testado"),
+                          Tr(L"Ligue a edição do WacOS reescrita em Rust em Ajustes do Sistema > Experimental > BETA-TEST. Ela ainda está em teste e dá para voltar para esta edição a qualquer momento."),
+                          Tr(L"Abrir Ajustes"), [] { shell::OpenSettings(L"experimental"); }, shell::dir + L"\\" EXE_SETTINGS, Tr(L"Agora não"))) return;
+    shell::SetSetting(L"aviso_beta_rust", L"1");
+    // mostrado: as tentativas param (o timer de 30 s acima ainda roda uma vez e sai pela primeira linha)
+    Log(L"beta: aviso da edição em Rust mostrado");
+}
 
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     if (int r = AjudanteRodar(GetCommandLineW()); r >= 0) return r;
@@ -1524,6 +1593,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     SetTimer(g_msg, 2, 200, nullptr);
     SetTimer(g_msg, 9, 3000, nullptr);  // pré-carregar o menu de contexto (depois que o Shell já apareceu)
     Log(L"pronto: %zu apps no Dock", apps::list.size());
+    if (!soDock) SetTimer(nullptr, 0, 20000, AvisoBetaRust);  // o aviso do BETA-TEST, depois de o Shell assentar
     boot::Done();
     mesa::RunStartupApps();  // só quando o Shell é o shell do Windows (o Explorador não abre no login)
     PreloadApps();

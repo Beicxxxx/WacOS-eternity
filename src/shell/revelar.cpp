@@ -360,7 +360,7 @@ void Step() {
         if (back) {
             g_revealed = false;
             if (!g_moved.empty() && IsWindow(g_moved.front().h)) {  // a que estava na frente volta a ter o foco
-                shell::LiberaFrente(); SetForegroundWindow(g_moved.front().h);
+                shell::TrazPraFrente(g_moved.front().h);
             }
             g_moved.clear();
         }

@@ -19,6 +19,9 @@
 #include <wincodec.h>
 #include <shcore.h>
 #include <shlobj.h>
+#include <shobjidl.h>
+#include <propkey.h>
+#include <cwctype>
 #include <ctime>
 #include <DispatcherQueue.h>
 #include <winrt/Windows.Foundation.h>
@@ -303,10 +306,14 @@ struct GlassHost {  // uma janela de fundo: o painel e o banner têm cada um a s
 };
 GlassHost g_hostPanel, g_hostBanner, *g_host = &g_hostPanel;
 bool g_hasGlass;
+bool g_hasBannerGlass;  // o banner tem o vidro dele: antes dependia do vidro do painel e, com o vidro real, ficava sem (issue #138)
 // issue #51: com o Liquid Glass de verdade (vidro real, com refração) o painel usa o mesmo vidro da Central de Controle
 // (backdrop::SetPieces): cada cartão é uma peça com a lente dela. Sem ele, o fosco de antes (GlassHost).
 bool g_real;
 std::vector<backdrop::Piece> g_pecas;
+// vidro do host atual (fosco do Composition); e se o cartão já tem vidro de algum tipo (inclui o vidro real do painel)
+bool HostGlass() { return g_host == &g_hostBanner ? g_hasBannerGlass : g_hasGlass; }
+bool CardGlass() { return HostGlass() || (g_real && g_host == &g_hostPanel); }
 D2D1_COLOR_F g_pecaTinta = D2D1::ColorF(0.13f, 0.13f, 0.14f, 0.5f);  // a tinta dos cartões (vem do GlassRect)
 
 bool GlassInit(HWND h, GlassHost& host) {
@@ -341,7 +348,7 @@ void GlassRect(D2D1_RECT_F r, float radius, D2D1_COLOR_F tint, float alpha, floa
         if (r.bottom - r.top > 2 && alpha > 0.05f) { if (g_pecas.empty()) g_pecaTinta = tint; g_pecas.push_back({ r, radius }); }
         return;
     }
-    if (!g_hasGlass) return;
+    if (!HostGlass()) return;
     if (!g_host->root) return;
     if (g_host->used == g_host->pool.size()) {
         Glass g;
@@ -387,7 +394,7 @@ void GlassEnd() {
         g_pecas.clear();
         return;
     }
-    if (!g_hasGlass) return;
+    if (!HostGlass()) return;
     for (size_t i = g_host->used; i < g_host->pool.size(); i++) g_host->pool[i].outer.IsVisible(false);
 }
 
@@ -1039,7 +1046,9 @@ void DefaultWidgets() {
     g_widgetKind.clear();
     if (CentralOn(0)) {
         g_widgets.push_back({ WIDGET_S, WIDGET_S, [](ID2D1DeviceContext* dc, float w, float h, bool d) { (liquid::Leopard() ? PaintCalendarLeo : PaintCalendar)(dc, w, h, d); },
-                              [] { shell::Abrir(L"open", L"outlookcal:", nullptr, nullptr, SW_SHOWNORMAL); } });
+                              [] { std::wstring app = shell::dir + L"\\" EXE_CALENDAR;  // o Calendário do WacOS, não o Outlook
+                                    if (GetFileAttributesW(app.c_str()) != INVALID_FILE_ATTRIBUTES) shell::Abrir(L"open", app.c_str(), nullptr, shell::dir.c_str(), SW_SHOWNORMAL);
+                                    else shell::Abrir(L"open", L"outlookcal:", nullptr, nullptr, SW_SHOWNORMAL); } });
         g_widgetKind.push_back(0);
     }
     if (CentralOn(1)) {
@@ -1103,7 +1112,7 @@ void Paint() {
         case K_CARD:
             if (!g || e.note < 0 || e.note >= (int)g->notes.size()) break;
             if (!leo) GlassRect(px, CardR() * sc, p.tint, alpha);
-            if (!g_hasGlass && !leo) { br->SetColor(dark ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 0.96f) : D2D1::ColorF(0.95f, 0.95f, 0.96f, 0.96f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, CardR(), CardR()), br); }
+            if (!CardGlass() && !leo) { br->SetColor(dark ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 0.96f) : D2D1::ColorF(0.95f, 0.95f, 0.96f, 0.96f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, CardR(), CardR()), br); }
             DrawCard(dc, br, p, *g, g->notes[e.note], r, e.key);
             g_hits.push_back({ r, e.act, e.group, e.note, -1, e.key });
             break;
@@ -1111,7 +1120,7 @@ void Paint() {
             D2D1_COLOR_F t = p.tint; t.a *= e.layer == 1 ? 0.85f : 0.7f;
             if (leo) { smoke(r, 8, e.layer == 1 ? 0.62f : 0.48f); g_hits.push_back({ D2D1::RectF(r.left, cut, r.right, r.bottom), e.act, e.group, 0, -1, L"n:" + std::to_wstring(g ? g->notes[0].id : 0) }); break; }
             GlassRect(px, CardR() * sc, t, alpha * (e.layer == 1 ? 0.9f : 0.75f), std::max(0.f, cut * sc));
-            if (!g_hasGlass) { br->SetColor(dark ? D2D1::ColorF(0.2f, 0.2f, 0.21f, 0.9f) : D2D1::ColorF(0.9f, 0.9f, 0.91f, 0.9f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, CardR(), CardR()), br); }
+            if (!CardGlass()) { br->SetColor(dark ? D2D1::ColorF(0.2f, 0.2f, 0.21f, 0.9f) : D2D1::ColorF(0.9f, 0.9f, 0.91f, 0.9f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, CardR(), CardR()), br); }
             Border(dc, br, p, r, CardR());
             g_hits.push_back({ D2D1::RectF(r.left, cut, r.right, r.bottom), e.act, e.group, 0, -1, L"n:" + std::to_wstring(g ? g->notes[0].id : 0) });
             break;
@@ -1133,7 +1142,7 @@ void Paint() {
             }
             GlassRect(px, rad * sc, p.tintPill, alpha);
             if (hv) { br->SetColor(p.chip); dc->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), br); }
-            if (!g_hasGlass) { br->SetColor(dark ? D2D1::ColorF(0.2f, 0.2f, 0.21f, 0.9f) : D2D1::ColorF(0.92f, 0.92f, 0.93f, 0.9f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), br); }
+            if (!CardGlass()) { br->SetColor(dark ? D2D1::ColorF(0.2f, 0.2f, 0.21f, 0.9f) : D2D1::ColorF(0.92f, 0.92f, 0.93f, 0.9f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), br); }
             Border(dc, br, p, r, rad);
             Text(dc, br, e.text, g_tfPill, r, p.text, DWRITE_TEXT_ALIGNMENT_CENTER);
             g_hits.push_back({ r, e.act, e.group, -1, -1, e.key });
@@ -1143,7 +1152,7 @@ void Paint() {
             float rad = (r.right - r.left) / 2;
             if (leo) smoke(r, rad, 0.70f);
             else GlassRect(px, rad * sc, p.tintPill, alpha);
-            if (!g_hasGlass && !leo) { br->SetColor(dark ? D2D1::ColorF(0.2f, 0.2f, 0.21f, 0.9f) : D2D1::ColorF(0.92f, 0.92f, 0.93f, 0.9f)); dc->FillEllipse(D2D1::Ellipse({ (r.left + r.right) / 2, (r.top + r.bottom) / 2 }, rad, rad), br); }
+            if (!CardGlass() && !leo) { br->SetColor(dark ? D2D1::ColorF(0.2f, 0.2f, 0.21f, 0.9f) : D2D1::ColorF(0.92f, 0.92f, 0.93f, 0.9f)); dc->FillEllipse(D2D1::Ellipse({ (r.left + r.right) / 2, (r.top + r.bottom) / 2 }, rad, rad), br); }
             DrawCircleButton(dc, br, p, r, e.act == A_SETTINGS, g_hover == e.key);
             g_hits.push_back({ r, e.act, e.group, -1, -1, e.key });
             break;
@@ -1152,7 +1161,7 @@ void Paint() {
             if (e.widget < 0 || e.widget >= (int)g_widgets.size()) break;
             if (!leo) {  // Leopard: o widget do Dashboard desenha a própria forma, sem placa
             GlassRect(px, WidgetR() * sc, p.tint, alpha);
-            if (!g_hasGlass) { br->SetColor(dark ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 0.96f) : D2D1::ColorF(0.95f, 0.95f, 0.96f, 0.96f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, WidgetR(), WidgetR()), br); }
+            if (!CardGlass()) { br->SetColor(dark ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 0.96f) : D2D1::ColorF(0.95f, 0.95f, 0.96f, 0.96f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, WidgetR(), WidgetR()), br); }
             Border(dc, br, p, r, WidgetR());
             }
             D2D1_MATRIX_3X2_F old; dc->GetTransform(&old);
@@ -1170,7 +1179,7 @@ void Paint() {
         case K_EMPTY: {
             if (leo) smoke(r, 8, 0.75f);
             else GlassRect(px, CardR() * sc, p.tint, alpha);
-            if (!g_hasGlass && !leo) { br->SetColor(dark ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 0.96f) : D2D1::ColorF(0.95f, 0.95f, 0.96f, 0.96f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, CardR(), CardR()), br); }
+            if (!CardGlass() && !leo) { br->SetColor(dark ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 0.96f) : D2D1::ColorF(0.95f, 0.95f, 0.96f, 0.96f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, CardR(), CardR()), br); }
             if (!leo) Border(dc, br, p, r, CardR());
             br->SetColor(p.text2);
             float cx = (r.left + r.right) / 2;
@@ -1291,14 +1300,97 @@ void Frame() {
     if (!busy && !slideBusy) { ui::FrameClock(g_wnd, WM_NC_FRAME, false); KillTimer(g_wnd, T_ANIM); g_running = false; }
 }
 
+// apps de desktop que mandam notificação com um AUMID só para os avisos (Thunderbird/Firefox:
+// "ThunderbirdToast-D78BF5DD33499EC2", registrado em HKCU\Software\Classes\AppUserModelId com um ativador COM). Esse
+// AUMID não existe no shell:AppsFolder (lá o app é "D78BF5DD33499EC2", nome "Thunderbird"; o aviso diz "Mozilla
+// Thunderbird"): abrir "shell:AppsFolder\<AUMID do aviso>" dava a janela de erro "O Windows não pode encontrar...".
+// Aqui o aviso é ligado ao app de verdade da pasta Aplicativos: pelo fim do AUMID ou pelo nome. "" = nenhum.
+static bool NoAppsFolder(const std::wstring& parsing) {
+    IShellItem* si = nullptr;
+    if (parsing.empty() || FAILED(SHCreateItemFromParsingName((L"shell:AppsFolder\\" + parsing).c_str(), nullptr, IID_PPV_ARGS(&si)))) return false;
+    si->Release();
+    return true;
+}
+static std::wstring NomeRegistrado(const std::wstring& aumid) {  // DisplayName do AUMID (HKCU, senão HKLM)
+    std::wstring k = L"Software\\Classes\\AppUserModelId\\" + aumid;
+    for (HKEY raiz : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
+        wchar_t b[512] = {}; DWORD cb = sizeof(b);
+        if (RegGetValueW(raiz, k.c_str(), L"DisplayName", RRF_RT_REG_SZ, nullptr, b, &cb) == ERROR_SUCCESS && b[0]) return b;
+    }
+    return L"";
+}
+static std::wstring AppDoAviso(const Note& n) {
+    if (NoAppsFolder(n.aumid)) return n.aumid;
+    std::vector<std::wstring> nomes = { n.app, NomeRegistrado(n.aumid) };
+    auto lower = [](std::wstring s) { for (auto& c : s) c = (wchar_t)towlower(c); return s; };
+    std::wstring aumidL = lower(n.aumid);
+    auto contemPalavra = [&](const std::wstring& todo, const std::wstring& parte) {  // "mozilla thunderbird" ⊃ "thunderbird"
+        if (parte.size() < 4) return false;
+        for (size_t p = todo.find(parte); p != std::wstring::npos; p = todo.find(parte, p + 1)) {
+            bool ini = p == 0 || !iswalnum(todo[p - 1]), fim = p + parte.size() == todo.size() || !iswalnum(todo[p + parte.size()]);
+            if (ini && fim) return true;
+        }
+        return false;
+    };
+    std::wstring melhor; int nota = 0;
+    IShellItem* pasta = nullptr; IEnumShellItems* en = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(L"shell:AppsFolder", nullptr, IID_PPV_ARGS(&pasta)))) {
+        if (SUCCEEDED(pasta->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&en)))) {
+            IShellItem* it = nullptr;
+            while (nota < 3 && en->Next(1, &it, nullptr) == S_OK) {
+                PWSTR pp = nullptr, pn = nullptr;
+                it->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &pp);
+                it->GetDisplayName(SIGDN_NORMALDISPLAY, &pn);
+                std::wstring parsing = pp ? pp : L"", nome = lower(pn ? pn : L"");
+                CoTaskMemFree(pp); CoTaskMemFree(pn);
+                it->Release();
+                if (parsing.empty()) continue;
+                std::wstring pl = lower(parsing);
+                int v = 0;
+                if (pl.size() >= 4 && aumidL.size() > pl.size() && aumidL.compare(aumidL.size() - pl.size(), pl.size(), pl) == 0 &&
+                    wcschr(L"-_.!", aumidL[aumidL.size() - pl.size() - 1]))
+                    v = 3;  // "ThunderbirdToast-D78BF5DD33499EC2" termina com o AUMID do app
+                for (auto& nm : nomes) {
+                    std::wstring l = lower(nm);
+                    if (l.empty()) continue;
+                    if (l == nome) v = std::max(v, 2);
+                    else if (contemPalavra(l, nome) || contemPalavra(nome, l)) v = std::max(v, 1);
+                }
+                if (v > nota) { nota = v; melhor = parsing; }
+            }
+            en->Release();
+        }
+        pasta->Release();
+    }
+    return melhor;
+}
+static std::wstring ExeDoItem(const std::wstring& parsing) {  // o .exe por trás do item (minúsculas), "" se não souber
+    IShellItem2* si = nullptr; std::wstring r;
+    if (SUCCEEDED(SHCreateItemFromParsingName((L"shell:AppsFolder\\" + parsing).c_str(), nullptr, IID_PPV_ARGS(&si)))) {
+        PWSTR p = nullptr;
+        if (SUCCEEDED(si->GetString(PKEY_Link_TargetParsingPath, &p)) && p) { r = p; CoTaskMemFree(p); }
+        si->Release();
+    }
+    for (auto& c : r) c = (wchar_t)towlower(c);
+    return r;
+}
+
 void OpenApp(const Note& n) {
     if (n.aumid == L"WacOS.Atualizacao") { shell::OpenSettings(L"atualizacao"); return; }  // atualizacao.cpp
     for (auto& a : apps::list)
         if (!a.wins.empty() && (!_wcsicmp(a.id.c_str(), (L"aumid:" + n.aumid).c_str()) || !_wcsicmp(a.name.c_str(), n.app.c_str()))) { apps::Activate(a); return; }
     for (auto& a : apps::list)
         if (!_wcsicmp(a.name.c_str(), n.app.c_str())) { apps::Launch(a); return; }
-    if (!apps::ActivatePackaged(L"shell:AppsFolder\\" + n.aumid))
-        shell::Abrir(L"open", (L"shell:AppsFolder\\" + n.aumid).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    std::wstring alvo = AppDoAviso(n);
+    if (alvo.empty()) { Log(L"notificação: app de %ls (%ls) não achado na pasta Aplicativos; nada aberto", n.app.c_str(), n.aumid.c_str()); return; }
+    if (alvo != n.aumid) {
+        Log(L"notificação: %ls -> app %ls", n.aumid.c_str(), alvo.c_str());
+        std::wstring exe = ExeDoItem(alvo);
+        for (auto& a : apps::list)  // o app já está aberto: traz as janelas
+            if (!a.wins.empty() && (!_wcsicmp(a.id.c_str(), (L"aumid:" + alvo).c_str()) || (!exe.empty() && !_wcsicmp(a.exe.c_str(), exe.c_str())))) { apps::Activate(a); return; }
+    }
+    if (!apps::ActivatePackaged(L"shell:AppsFolder\\" + alvo))
+        shell::Abrir(L"open", (L"shell:AppsFolder\\" + alvo).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 void ClearGroup(int gi) {
@@ -1614,7 +1706,7 @@ void BannerPaint() {
         if (r.left >= COL_W) continue;  // fora da tela (entrando ou terminando de sair)
         if (!liquid::Leopard()) {  // Leopard: o balão do Growl é desenhado pelo DrawCard (sem o vidro)
             GlassRect(D2D1::RectF(r.left * sc, r.top * sc, r.right * sc, r.bottom * sc), CardR() * sc, p.tint, 1);
-            if (!g_hasGlass) { br->SetColor(dark ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 0.97f) : D2D1::ColorF(0.95f, 0.95f, 0.96f, 0.97f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, CardR(), CardR()), br); }
+            if (!CardGlass()) { br->SetColor(dark ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 0.97f) : D2D1::ColorF(0.95f, 0.95f, 0.96f, 0.97f)); dc->FillRoundedRectangle(D2D1::RoundedRect(r, CardR(), CardR()), br); }
         }
         Group g{ b.n.aumid, b.n.app, {} };
         DrawCard(dc, br, p, g, b.n, r, L"banner:" + std::to_wstring(b.n.id));
@@ -1944,7 +2036,7 @@ bool notificacoes::Create(HINSTANCE hi) {
     g_bback = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, bc.lpszClassName, L"", WS_POPUP,
                               0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
     if (g_bwnd && g_bback) {
-        if (g_hasGlass) GlassInit(g_bback, g_hostBanner);
+        g_hasBannerGlass = GlassInit(g_bback, g_hostBanner);
         DwmSetWindowAttribute(g_bback, 33, &corner, sizeof(corner));
         DwmSetWindowAttribute(g_bback, 34, &none, sizeof(none));
         apps::ours.push_back(g_bwnd);

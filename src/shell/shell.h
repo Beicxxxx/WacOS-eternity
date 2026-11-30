@@ -165,12 +165,17 @@ extern std::vector<std::wstring> recent;  // ids dos últimos apps fechados (at�
 void Load(const std::wstring& finderExe);
 void Save();
 void Relabel();  // nomes dos nossos apps no idioma escolhido (Ajustes > Geral > Idioma)
+std::wstring OurName(const std::wstring& exe);  // nome de um dos nossos apps no idioma escolhido (caminho ou nome do .exe); vazio: não é nosso
 bool Refresh();                 // relê as janelas; true se algo mudou
 std::wstring IdOfWindow(HWND h);
 App* FindById(const std::wstring& id);
 App* OfWindow(HWND h);
 void EnsureIcon(App& a, int px);
 void Launch(App& a, const std::wstring& args = L"");
+// Issues #268 e #254: o app aberto pelo Spotlight/atalho aparecia na frente por um instante e voltava para trás (o Windows
+// devolvia a frente ao app de antes quando o Spotlight sumia, ou o app nem ganhava a frente quando abria por outro
+// processo). Chamado ao abrir: a primeira janela de app que aparecer nos próximos 8 s fica na frente por 1,5 s.
+void EsperaAbrir();
 // Apps Chromium/Electron: abre com a opção que mantém a miniatura viva no Mission Control.
 // false se o alvo não for um deles (quem chamou abre do jeito normal).
 bool LaunchNoOcclusion(const std::wstring& target, const std::wstring& args = L"", const std::wstring& exeHint = L"");
@@ -245,7 +250,7 @@ bool Create(HINSTANCE hi);
 void Update();          // app ativo mudou, relógio, ícones
 HWND Hwnd();
 int Height();           // px
-void SetFullscreen(bool on, HMONITOR mon = nullptr);  // app em tela cheia na frente: some (só no monitor dele; nullptr = todos)
+void SetFullscreen(bool on, HMONITOR mon = nullptr, HWND janela = nullptr);  // app em tela cheia na frente: some (só no monitor dele; nullptr = todos). janela: the fullscreen window (nullptr = the foreground one)
 int HeightOn(HMONITOR mon);  // px da barra naquele monitor (cada monitor tem a sua barra)
 int ReservedOn(HMONITOR mon);  // px que a barra ocupa no topo daquele monitor (0: secundário sem barra, barra_todos_monitores=0, ou barra embaixo)
 bool Embaixo();         // barra_embaixo: a barra está na linha do Dock (Dock embaixo no monitor principal, fora do Leopard)
@@ -288,7 +293,14 @@ namespace sombras {  // sombra do Mac nas janelas que a MacJanela.dll não trata
 void Start();
 void Stop();
 }
-namespace central {  // Central de Controle: painel embaixo do ícone da barra de menus (central.cpp)
+namespace central {
+struct BluetoothBattery {
+    ULONGLONG address;
+    std::wstring name;
+    int percent;
+};
+void RefreshBluetoothBatteries();
+std::vector<BluetoothBattery> BluetoothBatteries();  // Central de Controle: painel embaixo do ícone da barra de menus (central.cpp)
 bool Create(HINSTANCE hi);
 void BrilhoPasso(int dir);  // teclas de brilho (F14/F15): -1/+1 de 16 passos, DDC/CI ou WMI, aviso na Ilha
 bool SemBrilho();           // já se sabe que nenhuma tela aceita brilho (sem DDC/CI nem WMI): F14/F15 ficam para os outros programas
@@ -346,7 +358,10 @@ bool Create(HINSTANCE hi);
 void Stop();
 // alerta do Mac para uma pergunta do próprio Shell; onYes roda se a resposta for o botão azul
 // icon: "" = Lixeira, "pack:<nome>" = icones\sequoia\<nome>.png, senão o caminho de um programa
-void Confirm(const std::wstring& title, const std::wstring& info, const std::wstring& yes, std::function<void()> onYes, const std::wstring& icon = L"");
+// no: o texto do outro botão ("" = Cancelar). Devolve false se já havia um alerta aberto (este não aparece)
+bool Confirm(const std::wstring& title, const std::wstring& info, const std::wstring& yes, std::function<void()> onYes, const std::wstring& icon = L"", const std::wstring& no = L"");
+bool Prompt(HWND owner, const std::wstring& title, const std::wstring& info, const std::wstring& yes,
+            std::function<void()> onYes, const std::wstring& icon, const std::wstring& cancel);
 }
 namespace progresso {  // janela de progresso do Windows (copiar, mover, apagar...) trocada pela do Finder (progresso.cpp)
 bool Create(HINSTANCE hi);
@@ -632,6 +647,8 @@ struct Piece {  // px, nas coordenadas da janela
     D2D1_RECT_F r; float radius;
     // gosma (comum/vidro.h): a peça é a cápsula `cap` unida aos círculos `circ` (o Spotlight soltando os círculos)
     bool goo = false; D2D1_RECT_F cap{}; float capR = 0; std::vector<D2D1_ELLIPSE> circ; unsigned broken = 0;
+    // entalhe (Ilha Dinâmica em estilo Notch): orelhas côncavas em cima (notchRt) e cantos redondos embaixo (notchRb), px
+    bool notch = false; float notchRt = 0; float notchRb = 0;
 };
 // várias peças de vidro soltas numa janela só (módulos da Central): cada uma com a lente dela e a tinta;
 // o contorno fica por conta de quem desenha por cima
@@ -682,6 +699,14 @@ void DevolveAlheias(const std::vector<HWND>& v);
 inline void LiberaFrente() {
     const ULONG_PTR M = 0x53484C4C;
     keybd_event(VK_MENU, 0, 0, M); keybd_event(0xE8, 0, 0, M); keybd_event(0xE8, 0, KEYEVENTF_KEYUP, M); keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, M);
+}
+// Traz h para a frente; o truque do Alt só se o Windows recusar. Issue #250: as teclas falsas chegavam ao app que
+// acabava de ganhar o foco (o Noctty escrevia um "@" a cada vez que voltava pelo Dock). O clique foi no nosso processo,
+// então quase sempre o SetForegroundWindow já basta.
+inline void TrazPraFrente(HWND h) {
+    if (SetForegroundWindow(h) && GetForegroundWindow() == h) return;
+    LiberaFrente();
+    SetForegroundWindow(h);
 }
 int RodarNativo(HINSTANCE dll, const std::wstring& dirBin, const std::wstring& logPath);
 // abre o Finder com estes argumentos: no nativo, no Finder de dentro do explorer (MacFinder.dll); senão o WacOSFinder.exe
@@ -763,6 +788,7 @@ void Start();
 void Reload();            // ajustes mudaram
 void Foreground(HWND h);  // a janela da frente mudou
 bool Ativo();
+bool VidroPausado();      // jogo aberto E na frente: só então o vidro real sai (issue #160)
 // gancho de EVENT_OBJECT_LOCATIONCHANGE que sai durante o modo jogo (cada movimento do cursor chegava ao Shell)
 void GanchoPosicao(WINEVENTPROC fn, DWORD flags);
 void SoltarPosicao(WINEVENTPROC fn);
