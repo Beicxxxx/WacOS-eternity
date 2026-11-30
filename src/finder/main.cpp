@@ -1,4 +1,4 @@
-// Arquivos — gerenciador de arquivos no estilo do Finder (shell próprio, fase 4).
+﻿// Arquivos — gerenciador de arquivos no estilo do Finder (shell próprio, fase 4).
 // Primeira entrega: visão de ícones, barra lateral translúcida, menu de contexto próprio,
 // arrastar e soltar, renomear no lugar. Roda ao lado do Explorer; não registra nada.
 //

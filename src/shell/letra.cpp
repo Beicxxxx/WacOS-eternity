@@ -1,4 +1,4 @@
-// letra.cpp: a letra da música na Ilha Dinâmica e na barra de menus (issue #342).
+﻿// letra.cpp: a letra da música na Ilha Dinâmica e na barra de menus (issue #342).
 // O Windows (SMTC) manda o título e o artista, mas quase nenhum app manda a letra —
 // e o KuGou Music nem manda o tempo da música (TimelineProperties vem todo zerado).
 // Então aqui: 1) procura um .lrc nosso (pasta de letras ou ao lado do arquivo);

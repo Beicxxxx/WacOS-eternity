@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 // Pastas na nuvem no Windows 11 (OneDrive pessoal, OneDrive corporativo / múltiplas contas, iCloud Drive, Dropbox...):
 //  1. O filtro de arquivos na nuvem do Windows (cldflt.sys) marca a raiz ativa do OneDrive e cada subpasta sincronizada
 //     com FILE_ATTRIBUTE_REPARSE_POINT e IO_REPARSE_TAG_CLOUD..CLOUD_F (0x9000001A..0x9000F01A). Diferente de junções e

@@ -2111,7 +2111,8 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             KillTimer(h, TM_GONE);
             g_m = g_md;
         }
-        if (g_m.title != g_letraT || g_m.artist != g_letraA) {  // #342: faixa nova, letra nova
+        // #342: faixa nova, letra nova. Só com a letra ligada: a busca manda o título e o artista para o NetEase
+        if (g_letraOn && (g_m.title != g_letraT || g_m.artist != g_letraA)) {
             g_letraT = g_m.title;
             g_letraA = g_m.artist;
             letra::Pedir(g_m.title, g_m.artist, g_m.len > 1.0 ? g_m.len : 0.0);
@@ -2419,7 +2420,7 @@ void ilha::Reload() {
     g_volOn = shell::Setting(L"ilha_volume", L"1") != L"0";
     g_copyOn = shell::Setting(L"ilha_copiado", L"1") != L"0";
     g_hoverOpen = shell::Setting(L"ilha_passar", L"1") != L"0";
-    g_letraOn = shell::Setting(L"ilha_letra", L"1") != L"0";
+    g_letraOn = shell::Setting(L"ilha_letra", L"0") == L"1";  // desligada até a pessoa pedir (a busca usa a internet)
     bool wasGlass = UseGlass();
     g_glassOn = shell::Setting(L"ilha_vidro", L"0") == L"1";
     std::wstring gc = shell::Setting(L"ilha_cor", L"auto");
@@ -2585,6 +2586,7 @@ bool ilha::LetraOn() { return g_letraOn; }
 void ilha::LetraToggle() {
     g_letraOn = !g_letraOn;
     shell::SetSetting(L"ilha_letra", g_letraOn ? L"1" : L"0");
+    g_letraT.clear(); g_letraA.clear();  // ligada agora: procura a letra da música que já está tocando
     Update();
     menubar::Update();  // a barra de menus mostra ou esconde a letra na hora
     if (!g_running && g_shown) Paint();
