@@ -122,7 +122,7 @@ Spr g_w, g_h, g_rt, g_rb, g_a;  // largura, altura, raio de cima (orelha no notc
 bool g_running;
 RECT g_rgn{};
 IDWriteTextFormat *g_tfTitle, *g_tfSub, *g_tfSmall, *g_tfSmallR, *g_tfSmallC, *g_tfWing, *g_tfWingR, *g_tfBig, *g_tfVal,
-    *g_tfIcon, *g_tfIconS, *g_tfIconL, *g_tfChip;
+    *g_tfIcon, *g_tfIconS, *g_tfIconL, *g_tfChip, *g_tfSubC;
 
 // ---- estados
 bool g_openOn, g_hoverIn, g_pauseHold, g_dragIn;
@@ -186,7 +186,7 @@ struct Stats { std::deque<float> cpu, mem, net; float cpuNow = 0, memNow = 0; do
 ULONGLONG g_lastIdle, g_lastKern, g_lastUser; double g_lastNetAt;
 
 // ---- interação
-enum HitId { H_NONE, H_TAB, H_GEAR, H_PREV, H_PLAY, H_NEXT, H_SHUF, H_OUT, H_SEEK, H_ART, H_PRESET, H_TPAUSE, H_TSTOP, H_TPLUS,
+enum HitId { H_NONE, H_TAB, H_GEAR, H_PREV, H_PLAY, H_NEXT, H_LYR, H_OUT, H_SEEK, H_ART, H_PRESET, H_TPAUSE, H_TSTOP, H_TPLUS,
              H_CLIP, H_CLIPCLR, H_SHELF, H_SHELFCLR, H_TMINUS };
 struct Hit { HitId id; D2D1_RECT_F r; int arg = 0; };
 std::vector<Hit> g_hits;
@@ -338,6 +338,8 @@ void MediaThread() {
     std::wstring lastKey;
     int artRetry = 0;       // capa atrasada: quantas vezes já esperou a da faixa nova
     bool retrySoon = false; // acorda em instantes para tentar a capa de novo
+    // #342: relogio proprio da faixa, para apps que nao informam duracao nem posicao (KuGou)
+    std::wstring estKey; double estPos = 0, estAt = anim::Now(); bool estPlaying = false;
     for (;;) {
         bool rebind; std::vector<Cmd> cmds;
         {
@@ -392,6 +394,8 @@ void MediaThread() {
                 out.title = p.Title().c_str();
                 out.artist = p.Artist().c_str();
                 if (out.title.empty()) out.has = false;  // sessão sem nada (aba do navegador parada)
+                std::wstring key = out.title + L"\x1f" + out.artist + L"\x1f" + out.aumid;
+                bool newTrack = key != lastKey;
                 auto tl = ses.GetTimelineProperties();
                 if (!tl) throw winrt::hresult_error(E_POINTER);
                 double start = tl.StartTime().count() / 1e7, end = tl.EndTime().count() / 1e7, pos = tl.Position().count() / 1e7;
@@ -402,10 +406,24 @@ void MediaThread() {
                     double age = std::chrono::duration<double>(winrt::clock::now() - tl.LastUpdatedTime()).count();
                     if (age > 0 && age < 6 * 3600) pos += age;
                 }
-                out.pos = std::clamp(pos, 0.0, std::max(out.len, 0.0));
-                out.at = anim::Now();
-                std::wstring key = out.title + L"\x1f" + out.artist + L"\x1f" + out.aumid;
-                bool newTrack = key != lastKey;
+                double agora = anim::Now();
+                if (out.len <= 1.0) {
+                    // #342: o KuGou manda o TimelineProperties zerado (nem duracao, nem posicao).
+                    // quando o app nao informa nada o relogio da faixa passa a ser o nosso: conta o
+                    // tempo desde que ela comecou e zera ao trocar de faixa; apps que informam o
+                    // tempo nunca entram aqui
+                    if (key != estKey) { estKey = key; estPos = 0; estAt = agora; estPlaying = false; }
+                    if (estPlaying && out.playing) {
+                        double d = (agora - estAt) / 1000.0;
+                        if (d > 0 && d < 6 * 3600) estPos += d;
+                    }
+                    estAt = agora; estPlaying = out.playing;
+                    pos = estPos;
+                } else {
+                    estKey.clear(); estPlaying = false;
+                }
+                out.pos = pos < 0 ? 0.0 : (out.len > 1.0 ? std::min(pos, out.len) : pos);
+                out.at = agora;
                 bool artEmpty; uint64_t curHash;
                 { std::lock_guard<std::mutex> l(g_mmx); artEmpty = g_md.art.empty(); curHash = g_artHash; }
                 bool needArt = newTrack || artEmpty;
@@ -954,6 +972,12 @@ struct Size { float w, h, rt, rb; };
 // as asas mostravam (capa, barrinhas, tempo, volume) cabe dentro do corpo; a ilha cresce só uns pontos (antes +80 com
 // música/timer e +132 com o volume no notch; na pílula, de 112 para 232/244).
 const float WING_ACT = 12, WING_HUD = 18;
+
+// #342: a letra da música (letra.cpp). O botão dela fica no lugar do antigo "aleatório":
+// vários apps de música daqui (KuGou, QQ Music) não deixam trocar o modo de reprodução por fora.
+bool g_letraOn = true;
+std::wstring g_letraT, g_letraA;  // a faixa cuja letra já foi pedida
+float LetraH() { return (g_letraOn && g_m.has && letra::Tem()) ? 24.f : 0.f; }
 Size SizeOf(Mode m) {
     float priv = g_priv ? 16.f : 0.f;  // ponto verde/laranja na ponta direita
     if (Notch()) {
@@ -964,7 +988,7 @@ Size SizeOf(Mode m) {
             case M_MEDIA: case M_TIMER: return { NOTCH_W + 2 * WING_ACT + priv, H, 0, 6 };
             case M_HUD:   return { NOTCH_W + 2 * WING_HUD, H, 0, 6 };
             case M_PEEK:  return { 320, H + 50, 0, 10 };
-            case M_OPEN:  return { OPEN_W, H + BODY_H, 0, 10 };
+            case M_OPEN:  return { OPEN_W, H + BODY_H + LetraH(), 0, 10 };
             default:      return { NOTCH_W * 0.7f, H * 0.5f, 0, 4 };
             }
         }
@@ -973,7 +997,7 @@ Size SizeOf(Mode m) {
         case M_MEDIA: case M_TIMER: return { NOTCH_W + 2 * WING_ACT + priv, H, 6, 9 };
         case M_HUD:   return { NOTCH_W + 2 * WING_HUD, H, 6, 9 };
         case M_PEEK:  return { 320 + 2 * 12, H + 50, 12, 20 };
-        case M_OPEN:  return { OPEN_W + 2 * 19, H + BODY_H, 19, 24 };  // largura com as orelhas (Atoll: 19 em cima, 24 embaixo)
+        case M_OPEN:  return { OPEN_W + 2 * 19, H + BODY_H + LetraH(), 19, 24 };  // largura com as orelhas (Atoll: 19 em cima, 24 embaixo)
         default:      return { NOTCH_W * 0.7f, H * 0.5f, 4, 6 };
         }
     }
@@ -984,7 +1008,7 @@ Size SizeOf(Mode m) {
     case M_PEEK:  return { 320, 54, 20, 20 };
     case M_OPEN: {  // cantos do cartão por tema: Golden Gate maiores (macOS 27), Leopard o HUD do 10.5
         float r = liquid::Golden() ? 30.f : liquid::Leopard() ? 12.f : 24.f;
-        return { OPEN_W, 28 + BODY_H, r, r };
+        return { OPEN_W, 28 + BODY_H + LetraH(), r, r };
     }
     default:      return { 90, 14, 7, 7 };
     }
@@ -1308,24 +1332,36 @@ void DrawHome(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, D2D1_RECT_F b, f
     if (has) Text(dc, br, g_m.artist, g_tfSub, D2D1::RectF(art.right + 9, y0 + 20, R - 24, y0 + 35), GRAY);
     if (has) DrawBars(dc, br, D2D1::RectF(R - 16, y0 + 6, R, y0 + 18));
     float ty = y0 + 54;
-    double pos = 0, len = g_m.len;
+    // #342: apps como o KuGou nunca informam o tempo da faixa (TimelineProperties zerado):
+    // a duração que a letra conhece entra no lugar, e a barra de progresso volta a andar
+    double len = g_m.len > 1 ? g_m.len : letra::Duracao();
+    double pos = 0;
     bool tl = has && len > 1;
-    if (tl) pos = std::clamp(g_m.pos + (g_m.playing ? (anim::Now() - g_m.at) / 1000.0 : 0), 0.0, len);
+    if (has) pos = std::clamp(g_m.pos + (g_m.playing ? (anim::Now() - g_m.at) / 1000.0 : 0), 0.0, len > 0 ? len : 0.0);
     D2D1_RECT_F tr = D2D1::RectF(L + 36, ty - 1.5f, R - 38, ty + 1.5f);
     Text(dc, br, tl ? ClockFloor(pos) : L"", g_tfSmall, D2D1::RectF(L, ty - 7, tr.left - 4, ty + 7), WHITE);
     Text(dc, br, tl ? L"-" + ClockFloor(len - pos) : L"", g_tfSmallR, D2D1::RectF(tr.right + 4, ty - 7, R, ty + 7), g_theme == TH_LEOPARD ? Accent() : g_m.tint);
     DrawProgressT(dc, br, Hover(H_SEEK) ? D2D1::RectF(tr.left, ty - 2.5f, tr.right, ty + 2.5f) : tr, tl ? (float)(pos / len) : 0);
     if (tl) AddHit(H_SEEK, D2D1::RectF(tr.left, ty - 7, tr.right, ty + 7));
     float cy = y0 + 82, cx = (b.left + b.right) / 2;
+    // #342: a linha da letra embaixo dos botões (na introdução já mostra a primeira frase)
+    if (LetraH() > 0) {
+        D2D1_COLOR_F lc = g_theme == TH_LEOPARD ? Accent() : WHITE;
+        Text(dc, br, letra::Texto(pos), g_tfSubC ? g_tfSubC : g_tfSub, D2D1::RectF(L + 4, cy + 9, R - 4, cy + 29), D2D1::ColorF(lc.r, lc.g, lc.b, 0.86f));
+    }
     D2D1_COLOR_F ink = has ? WHITE : GRAY2;
-    struct B { HitId id; float x; } bs[] = { { H_SHUF, cx - 100 }, { H_PREV, cx - 50 }, { H_PLAY, cx }, { H_NEXT, cx + 50 }, { H_OUT, cx + 100 } };
+    struct B { HitId id; float x; } bs[] = { { H_LYR, cx - 100 }, { H_PREV, cx - 50 }, { H_PLAY, cx }, { H_NEXT, cx + 50 }, { H_OUT, cx + 100 } };
     for (auto& bt : bs) {
         float s = bt.id == H_PLAY ? 32.f : 28.f;
         D2D1_RECT_F r = Around(bt.x, cy, s, s);
         bool live = has || bt.id == H_OUT;
         if (live && (Hover(bt.id) || g_pressHit == bt.id)) Chip(dc, br, r, s / 2, g_pressHit == bt.id ? 2.f : 1.f);
         switch (bt.id) {
-        case H_SHUF: Glyph(dc, br, 0xE8B1, g_tfIconS, r, has && g_m.shuffle ? (g_theme == TH_SEQUOIA ? g_m.tint : Accent()) : has && g_m.canShuffle ? WHITE : GRAY2); break;
+        case H_LYR: {  // #342: acesa quando a letra desta faixa está carregada
+            D2D1_COLOR_F c = has && g_letraOn && letra::Tem() ? (g_theme == TH_SEQUOIA ? g_m.tint : Accent()) : has ? WHITE : GRAY2;
+            if (!simbolo::Draw(dc, L"text.alignleft", r, br)) Glyph(dc, br, 0xE8D2, g_tfIconS, r, c);
+            break;
+        }
         case H_OUT:  Glyph(dc, br, 0xE7F4, g_tfIconS, r, WHITE); break;  // a saída de som (o menu Som)
         case H_PLAY:
             if (g_m.playing) Sym(dc, br, L"pause.fill", Around(bt.x, cy, 13, 17), ink);
@@ -2019,7 +2055,7 @@ void ClickHit(const Hit& h, D2D1_POINT_2F p) {
     case H_PLAY: g_m.playing = !g_m.playing; MediaCmd(1); break;  // já mostra o novo estado; o evento confirma
     case H_NEXT: MediaCmd(2); break;
     case H_PREV: MediaCmd(3); break;
-    case H_SHUF: if (g_m.canShuffle) { g_m.shuffle = !g_m.shuffle; MediaCmd(4, g_m.shuffle); } break;
+    case H_LYR: ilha::LetraToggle(); break;  // #342: liga/desliga a letra na ilha e na barra
     case H_OUT: {
         Close();
         RECT r;
@@ -2074,6 +2110,11 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (!g_md.has && g_m.has && w != 1) { SetTimer(h, TM_GONE, 1500, nullptr); return 0; }
             KillTimer(h, TM_GONE);
             g_m = g_md;
+        }
+        if (g_m.title != g_letraT || g_m.artist != g_letraA) {  // #342: faixa nova, letra nova
+            g_letraT = g_m.title;
+            g_letraA = g_m.artist;
+            letra::Pedir(g_m.title, g_m.artist, g_m.len > 1.0 ? g_m.len : 0.0);
         }
         if (was && !g_m.playing && g_m.has) { g_pauseHold = true; SetTimer(h, TM_PAUSE, 5000, nullptr); }
         if (g_m.playing) { g_pauseHold = false; KillTimer(h, TM_PAUSE); }
@@ -2308,10 +2349,11 @@ IDWriteTextFormat* Fmt(float size, DWRITE_FONT_WEIGHT wt, DWRITE_TEXT_ALIGNMENT 
 
 // fontes nas proporções do Atoll (título 12,5, artista 11, tempo 10,5); recriadas ao trocar de tema (Leopard: Lucida)
 void MakeFonts() {
-    for (auto** tf : { &g_tfTitle, &g_tfSub, &g_tfSmall, &g_tfSmallR, &g_tfSmallC, &g_tfWing, &g_tfWingR, &g_tfBig, &g_tfVal, &g_tfChip, &g_tfIcon, &g_tfIconS, &g_tfIconL })
+    for (auto** tf : { &g_tfTitle, &g_tfSub, &g_tfSmall, &g_tfSmallR, &g_tfSmallC, &g_tfWing, &g_tfWingR, &g_tfBig, &g_tfVal, &g_tfChip, &g_tfIcon, &g_tfIconS, &g_tfIconL, &g_tfSubC })
         if (*tf) { (*tf)->Release(); *tf = nullptr; }
     g_tfTitle = Fmt(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     g_tfSub = Fmt(11, DWRITE_FONT_WEIGHT_NORMAL);
+    g_tfSubC = Fmt(11, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);  // #342: a letra centrada, no mesmo tipo e tamanho do resto do painel
     g_tfSmall = Fmt(10.5f, DWRITE_FONT_WEIGHT_NORMAL);
     g_tfSmallR = Fmt(10.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
     g_tfSmallC = Fmt(10.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -2377,6 +2419,7 @@ void ilha::Reload() {
     g_volOn = shell::Setting(L"ilha_volume", L"1") != L"0";
     g_copyOn = shell::Setting(L"ilha_copiado", L"1") != L"0";
     g_hoverOpen = shell::Setting(L"ilha_passar", L"1") != L"0";
+    g_letraOn = shell::Setting(L"ilha_letra", L"1") != L"0";
     bool wasGlass = UseGlass();
     g_glassOn = shell::Setting(L"ilha_vidro", L"0") == L"1";
     std::wstring gc = shell::Setting(L"ilha_cor", L"auto");
@@ -2535,3 +2578,21 @@ bool ilha::On() { return g_on; }
 
 // microfone/câmera em uso (1 microfone, 2 câmera) para a barra de menus; a 1ª chamada começa a vigiar o registro
 int ilha::Privacidade() { StartPrivacy(); return g_priv; }
+
+// #342: a letra — o botão da ilha e o item da barra de menus usam estes três
+bool ilha::LetraOn() { return g_letraOn; }
+
+void ilha::LetraToggle() {
+    g_letraOn = !g_letraOn;
+    shell::SetSetting(L"ilha_letra", g_letraOn ? L"1" : L"0");
+    Update();
+    menubar::Update();  // a barra de menus mostra ou esconde a letra na hora
+    if (!g_running && g_shown) Paint();
+}
+
+std::wstring ilha::LetraTexto() {
+    if (!g_m.has || !g_letraOn || !letra::Tem()) return std::wstring();
+    double len = g_m.len > 1 ? g_m.len : letra::Duracao();
+    double pos = std::clamp(g_m.pos + (g_m.playing ? (anim::Now() - g_m.at) / 1000.0 : 0), 0.0, len > 0 ? len : 0.0);
+    return letra::Texto(pos);
+}

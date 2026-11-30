@@ -495,6 +495,17 @@ void CapsLock();                // a tecla Caps Lock foi apertada (gancho de tec
 void PrivacidadeMudou();        // a bandeja mudou: relê o ícone de privacidade do Windows (tray::PrivacyBits)
 void Captura(bool copiada);     // a Captura de Tela terminou: aviso rápido "Captura feita" / "Captura copiada"
 int Privacidade();              // 1 microfone, 2 câmera em uso (bits); a 1ª chamada liga a vigia; mudou = menubar::Update()
+// a letra da música (issue #342): o botão no lugar do "aleatório" e o item da barra de menus
+bool LetraOn();                 // o usuário quer a letra aparecendo (ajuste ilha_letra)
+void LetraToggle();             // liga/desliga e grava o ajuste
+std::wstring LetraTexto();      // a linha da letra agora (vazio: sem faixa, sem letra ou desligada)
+}
+namespace letra {  // letra.cpp: .lrc nosso, senão o NetEase, guardado em %APPDATA%\\Shell\\letras (issue #342)
+bool Tem();                     // a faixa de agora tem letra carregada
+double Duracao();               // a duração que a letra conhece (0 = nada). É o que salva a barra de progresso dos apps que não informam o tempo
+std::wstring Texto(double pos); // a linha da letra na posição pos (na introdução, a primeira frase)
+void Pedir(const std::wstring& titulo, const std::wstring& artista, double duracao = 0);  // faixa nova (qualquer thread); duracao = o que a Ilha sabe (0 = nada)
+void Parar();
 }
 namespace voz {  // voz.cpp: ditado pelo reconhecimento de fala do Windows (o microfone da Siri e do Spotlight)
 enum Tipo { V_PARCIAL, V_FINAL, V_ERRO, V_PRIVACIDADE };
