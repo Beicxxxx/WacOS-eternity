@@ -710,6 +710,11 @@ void Start(HWND h, RECT slot, bool restore) {
     }
     MONITORINFO mi{ sizeof(mi) }; GetMonitorInfoW(MonitorFromRect(&vis, MONITOR_DEFAULTTONEAREST), &mi);
     g_ovRect = mi.rcMonitor;
+    {   // issue #336: janela no segundo monitor e o Dock no principal: a camada do gênio cobria só o monitor da janela,
+        // e a animação sumia no meio do caminho, na borda entre os dois. Agora cobre os dois monitores.
+        MONITORINFO ms{ sizeof(ms) };
+        if (GetMonitorInfoW(MonitorFromRect(&slot, MONITOR_DEFAULTTONEAREST), &ms)) UnionRect(&g_ovRect, &g_ovRect, &ms.rcMonitor);
+    }
     int inset = g_a.inset; bool maxed = g_a.maxed;  // calculados pelo WindowArea
     g_a = Anim{};
     g_a.target = h; g_a.win = vis; g_a.slot = slot; g_a.src = src; g_a.restore = restore; g_a.inset = inset; g_a.maxed = maxed;

@@ -70,6 +70,9 @@ void Metricas() {
 const float LEO_ROW = 20, LEO_COL = 112;  // Leopard: linhas de 20 e a coluna das categorias
 const UINT WM_SP_FILES = WM_APP + 60, WM_SP_ICON = WM_APP + 61, WM_SP_APPS = WM_APP + 62, WM_SP_FRAME = WM_APP + 63, WM_SP_SUGG = WM_APP + 64, WM_SP_FORA = WM_APP + 65;
 const UINT_PTR T_SEARCH = 1, T_CARET = 2, T_ICONS = 3, T_REGRAB = 4, T_VOZ = 5;
+// issue #321: clicar no campo de texto de outro app às vezes não desativa o Spotlight (o Windows não manda o
+// WM_ACTIVATE): enquanto aberto, confere a janela da frente e fecha quando ela é de outro programa
+const UINT_PTR T_FRENTE = 9;
 const UINT WM_SP_VOZ = WM_APP + 66;  // voz.cpp: o texto falado (ditado pelo microfone do campo)
 
 enum Kind { K_APP, K_SETTING, K_DOC, K_FOLDER, K_IMAGE, K_MEDIA, K_OTHER, K_CALC, K_WEB, K_AI };  // K_AI: Perguntar à Siri (issue #39)
@@ -2357,6 +2360,7 @@ void Close(bool restore = false) {
     menubar::SoundChanged(false);  // a cápsula da lupa da barra sai
     g_edit = g_dragging = false; g_press = -1; g_cellAt.clear();
     KillTimer(g_wnd, T_REGRAB);
+    KillTimer(g_wnd, T_FRENTE);
     // fechado pelo Esc ou pelo atalho: o app de antes volta para a frente (senão o Windows escolhia outro,
     // e o Notas sumia atrás do Chrome)
     if (restore && g_prevFg && IsWindow(g_prevFg) && GetForegroundWindow() == g_wnd) Grab(g_prevFg);
@@ -2384,6 +2388,9 @@ void Open(int row, bool reveal) {
         std::lock_guard<std::mutex> l(g_mu);
         for (auto& a : g_apps) if (a.parsing == target) { a.use += 3; break; }
     }
+    // issue #311: um app já aberto (Claude, Electron de instância única) só pede a frente para a janela dele; sem
+    // permissão o Windows negava e a frente ia para outro app. Com o Spotlight ainda na frente, qualquer processo pode.
+    AllowSetForegroundWindow(ASFW_ANY);
     Close();
     apps::EsperaAbrir();  // o app aberto fica na frente quando o Spotlight some (issue #268)
     switch (r.kind) {
@@ -2665,6 +2672,16 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         } else if (w == T_CARET) { g_caretOn = !g_caretOn; Paint(); }
         else if (w == T_VOZ) { if (!voz::Ouvindo()) KillTimer(h, T_VOZ); Paint(); }  // o microfone pulsando
         else if (w == T_REGRAB) { KillTimer(h, T_REGRAB); if (g_open) Grab(h); }
+        else if (w == T_FRENTE) {
+            if (!g_open) { KillTimer(h, T_FRENTE); return 0; }
+            HWND fg = GetForegroundWindow();
+            DWORD pid = 0; if (fg) GetWindowThreadProcessId(fg, &pid);
+            if (fg && fg != h && pid && pid != GetCurrentProcessId() && !g_fileDrag && anim::Now() - g_openAt > 1500) {
+                wchar_t cls[64] = {}; GetClassNameW(fg, cls, 64);
+                Log(L"spotlight: outra janela na frente (%ls) sem tirar o foco, fechando", cls);
+                Close();
+            }
+        }
         else if (w == T_ICONS) { KillTimer(h, T_ICONS); Paint(); }
         else if (w == T_HOLD) {  // segurou um app: a grade treme (como no Launchpad)
             KillTimer(h, T_HOLD);
@@ -3092,6 +3109,7 @@ static void OpenWith(int mode) {
     if (!g_visible) Metricas();  // tema (ou o modo Apps, mais largo) pode ter mudado desde a última vez
     g_scroll = 0;
     g_openAt = anim::Now();
+    SetTimer(g_wnd, T_FRENTE, 300, nullptr);
     g_keyNav = false;
     const bool wasVisible = g_visible;
     if (!g_visible) { g_h = FIELD_H; g_scrollNow = 0; }  // nasce só com o campo; os resultados crescem dele

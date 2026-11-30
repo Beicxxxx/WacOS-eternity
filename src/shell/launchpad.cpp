@@ -76,6 +76,7 @@ void StyleCheck() {
     for (auto& a : g_all) if (a.bmp) { a.bmp->Release(); a.bmp = nullptr; }
 }
 int g_page = 0, g_press = -1;
+bool g_desceu;  // issue #313: o botão desceu nesta janela (senão o clique só a ativou e o soltar abre o app)
 std::wstring g_query;
 double g_openedAt, g_closingAt;  // ms de anim::Now (relógio de alta precisão)
 bool g_open, g_closing;
@@ -893,6 +894,7 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) { if (g_open && !g_closing) Log(L"launchpad: perdeu o foco, fechando"); Close(); } return 0;
     case WM_LBUTTONDOWN: {
+        g_desceu = true;
         Geo g = Layout();
         if (liquid::On()) {
             auto pt = Pt(l);
@@ -906,6 +908,7 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_LBUTTONUP: {
         ReleaseCapture();
+        const bool semDescer = !g_desceu; g_desceu = false;
         Geo g = Layout();
         if (liquid::On()) {
             auto pt = Pt(l);
@@ -916,7 +919,7 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             for (auto& hh : g_apHits) {
                 if (pt.x < hh.r.left || pt.x >= hh.r.right || pt.y < hh.r.top || pt.y >= hh.r.bottom) continue;
                 if (hh.kind == 1 && hh.v < 16) { g_apMore[hh.v] = !g_apMore[hh.v]; break; }
-                if (hh.kind == 0 && hh.v == p) { Launch(hh.v); return 0; }
+                if (hh.kind == 0 && (hh.v == p || (p < 0 && semDescer))) { Launch(hh.v); return 0; }  // issue #313: o 1º clique (só ativou a janela) também abre
             }
             Paint();
             return 0;
@@ -959,7 +962,8 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             for (int i = 0; i < NCATS; i++) if (pt.x >= cr[i].left && pt.x < cr[i].right && pt.y >= cr[i].top && pt.y < cr[i].bottom) cat = i;
         }
         if (cat >= 0) { g_cat = cat; g_page = 0; std::lock_guard<std::mutex> lk(g_mu); Filter(); }
-        else if (hit >= 0 && hit == p) { int i; { std::lock_guard<std::mutex> lk(g_mu); i = g_view[hit]; } Launch(i); }
+        else if (hit >= 0 && (hit == p || (p < 0 && semDescer))) { int i;  // issue #313: sem o aperto (o clique que ativou a janela), abre igual
+            { std::lock_guard<std::mutex> lk(g_mu); i = g_view[hit]; } Launch(i); }
         else if (!(pt.x >= sr.left && pt.x < sr.right && pt.y >= sr.top && pt.y < sr.bottom)) {
             int n = Pages();  // bolinhas trocam de página; qualquer outro lugar vazio fecha
             float y = DotsY(g), x0 = g.W / 2 - (n - 1) * 12.f * g.k;
@@ -1132,7 +1136,7 @@ void launchpad::Toggle() {
     if (g_ready && GetTickCount64() - g_scannedAt > 5 * 60 * 1000) Scan();  // por garantia: o vigia (instalados.cpp) já avisa na hora
 
     { std::lock_guard<std::mutex> lk(g_mu); if (g_ready) Filter(); }
-    g_open = true; g_closing = false;
+    g_open = true; g_closing = false; g_desceu = false;
     g_openedAt = anim::Now();
     if (g_comp) {
         // a grade pronta (parada) e as curvas entregues antes de a janela aparecer: o primeiro quadro já é o certo

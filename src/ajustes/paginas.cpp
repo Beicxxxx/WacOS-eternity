@@ -26,6 +26,20 @@ void AskText(const std::wstring& title, const std::wstring& message, const std::
 
 using namespace aj;
 
+// Issue #346: os nomes embaixo das miniaturas (Estilo de ícones e widgets) passavam um por cima do outro nos idiomas
+// de palavras compridas (vietnamita: "Trong suốt", "Nhuộm màu"). O espaço entre elas cresce com o nome mais largo.
+static float g_estiloPasso = 0;   // passo entre as miniaturas do macOS 26/27, medido no último desenho (o clique usa o mesmo)
+static float g_estiloCelula = 0;  // o mesmo para a versão antiga (Tahoe)
+static float LarguraRotulo(const wchar_t* pt, IDWriteTextFormat* tf) {
+    static IDWriteFactory* dw = [] { IDWriteFactory* f = nullptr; DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&f); return f; }();
+    if (!dw || !tf) return 0;
+    std::wstring s = Tr(pt);
+    IDWriteTextLayout* tl = nullptr;
+    float w = 0;
+    if (SUCCEEDED(dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), tf, 4000, 100, &tl))) { DWRITE_TEXT_METRICS m{}; tl->GetMetrics(&m); w = m.width; tl->Release(); }
+    return w;
+}
+
 Page Armazenamento();
 
 namespace {
@@ -936,7 +950,12 @@ Page Aparencia() {
             std::wstring v = Setting(L"estilo_icones", L"padrao");
             int cur = 0;
             for (int k = 0; k < 4; k++) if (v == ESTILOS[k]) cur = k;
-            float w = 52, h = 44, gap = 14, x = rr.right - 10 - 4 * w - 3 * gap;
+            float w = 52, h = 44, gap = 14;
+            float rot = 0;
+            for (int k = 0; k < 4; k++) rot = std::max(rot, LarguraRotulo(names[k], c.noteCenter));
+            gap = std::max(gap, rot + 6 - w);
+            g_estiloCelula = w + gap;
+            float x = rr.right - 10 - 4 * w - 3 * gap;
             for (int k = 0; k < 4; k++, x += w + gap) {
                 D2D1_RECT_F t = D2D1::RectF(x, rr.top + 12, x + w, rr.top + 12 + h);
                 c.br->SetColor(c.dark ? D2D1::ColorF(0.22f, 0.22f, 0.24f, 1) : D2D1::ColorF(0.88f, 0.89f, 0.92f, 1));
@@ -955,11 +974,11 @@ Page Aparencia() {
                 c.br->SetColor(fg);
                 c.dc->FillEllipse(D2D1::Ellipse({ cx, cy }, 7, 7), c.br);
                 if (k == cur) { c.br->SetColor(c.accent); c.dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(t.left - 3, t.top - 3, t.right + 3, t.bottom + 3), 8, 8), c.br, 2.5f); }
-                Text(c, names[k], D2D1::RectF(t.left - 12, t.bottom + 6, t.right + 12, t.bottom + 24), c.noteCenter, k == cur ? c.text : c.text2);
+                Text(c, names[k], D2D1::RectF(t.left - gap / 2, t.bottom + 6, t.right + gap / 2, t.bottom + 24), c.noteCenter, k == cur ? c.text : c.text2);
             }
         };
         icons.clickAt = [](D2D1_POINT_2F pt, D2D1_RECT_F rr) {
-            float w = 52, gap = 14, x = rr.right - 10 - 4 * w - 3 * gap;
+            float w = 52, gap = std::max(14.f, g_estiloCelula - w), x = rr.right - 10 - 4 * w - 3 * gap;
             for (int k = 0; k < 4; k++, x += w + gap)
                 if (pt.x >= x - 5 && pt.x <= x + w + 5) { SetSetting(L"estilo_icones", ESTILOS[k]); Rebuild(); }
         };
@@ -1252,7 +1271,14 @@ Page AparenciaGolden() {
         std::wstring v = Setting(L"estilo_icones", L"padrao");
         int cur = 0;
         for (int k = 0; k < 4; k++) if (v == ESTILOS[k]) cur = k;
-        const float s = 29.5f, pitch = 51.5f;
+        const float s = 29.5f;
+        float pitch = 51.5f;
+        {
+            float rot = 0;
+            for (int k = 0; k < 4; k++) rot = std::max(rot, LarguraRotulo(names[k], k == cur && c.noteBoldCenter ? c.noteBoldCenter : c.noteCenter));
+            pitch = std::max(pitch, rot + 6);
+            g_estiloPasso = pitch;
+        }
         for (int k = 0; k < 4; k++) {
             float x = rr.right - 13 - s - (3 - k) * pitch;
             D2D1_RECT_F t = D2D1::RectF(x, rr.top + 13, x + s, rr.top + 13 + s);  // medido: 13 do alto da linha
@@ -1276,7 +1302,7 @@ Page AparenciaGolden() {
             c.dc->FillEllipse(D2D1::Ellipse({ cx + 1, cy }, 5.5f, 5.5f), c.br);
             c.dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 9, cy + 1.5f, cx + 9, cy + 7.5f), 3, 3), c.br);
             if (k == cur) { c.br->SetColor(c.accent); c.dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(t.left - 2.5f, t.top - 2.5f, t.right + 2.5f, t.bottom + 2.5f), 9, 9), c.br, 3); }
-            Text(c, names[k], D2D1::RectF(t.left - 22, rr.top + 46, t.right + 22, rr.top + 62), k == cur && c.noteBoldCenter ? c.noteBoldCenter : c.noteCenter, k == cur ? c.text : c.text2);
+            Text(c, names[k], D2D1::RectF((t.left + t.right) / 2 - pitch / 2, rr.top + 46, (t.left + t.right) / 2 + pitch / 2, rr.top + 62), k == cur && c.noteBoldCenter ? c.noteBoldCenter : c.noteCenter, k == cur ? c.text : c.text2);
         }
         if (cur == 1) {  // medido: bolinhas a 123,5 e 52,5 da borda, textos a 13 delas, centro a 85,5 do alto
             bool autoOn = Setting(L"estilo_escuro_auto", L"0") == L"1";
@@ -1297,7 +1323,7 @@ Page AparenciaGolden() {
         }
     };
     icons.clickAt = [](D2D1_POINT_2F pt, D2D1_RECT_F rr) {
-        const float s = 29.5f, pitch = 51.5f;
+        const float s = 29.5f, pitch = std::max(51.5f, g_estiloPasso);
         for (int k = 0; k < 4; k++) {
             float x = rr.right - 13 - s - (3 - k) * pitch;
             if (pt.x >= x - 10 && pt.x <= x + s + 10 && pt.y >= rr.top + 8 && pt.y <= rr.top + 64) { SetSetting(L"estilo_icones", ESTILOS[k]); Rebuild(); }

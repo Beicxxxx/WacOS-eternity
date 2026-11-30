@@ -687,8 +687,18 @@ void QueueIcons() {
             // nativo: pasta comum com a pasta do Mac (do pacote de ícones). Sem isto vinha o ícone de pasta do Windows,
             // que na VM (sem a troca de ícones do sistema do PC) é uma folha branca. Pasta com ícone próprio (desktop.ini) fica.
             bool got = false;
-            DWORD at = shell::nativo || !pastaTema.empty() ? GetFileAttributesW(p.c_str()) : INVALID_FILE_ATTRIBUTES;
-            if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY) && GetFileAttributesW((p + L"\\desktop.ini").c_str()) == INVALID_FILE_ATTRIBUTES) {
+            // issue #306: no Sequoia também (antes só nos temas de vidro e no nativo vinha a pasta do Mac; no resto, a
+            // amarela do Windows). E o desktop.ini só conta quando ele troca o ícone (muitos só traduzem o nome).
+            DWORD at = GetFileAttributesW(p.c_str());
+            auto iconeProprio = [](const std::wstring& pasta) {
+                std::wstring ini = pasta + L"\\desktop.ini";
+                if (GetFileAttributesW(ini.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+                wchar_t v[MAX_PATH] = {};
+                if (GetPrivateProfileStringW(L".ShellClassInfo", L"IconResource", L"", v, MAX_PATH, ini.c_str()) && v[0]) return true;
+                if (GetPrivateProfileStringW(L".ShellClassInfo", L"IconFile", L"", v, MAX_PATH, ini.c_str()) && v[0]) return true;
+                return GetPrivateProfileStringW(L".ShellClassInfo", L"CLSID", L"", v, MAX_PATH, ini.c_str()) && v[0];  // pasta especial
+            };
+            if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY) && !iconeProprio(p)) {
                 std::wstring png = !pastaTema.empty() ? pastaTema : ui::PackIcon(L"folder default");
                 got = !png.empty() && ui::LoadPng(png, l.w, l.h, l.px);
             }
@@ -1000,12 +1010,17 @@ template <class F> void ForEachExplorerIconView(F f) {
     in(FindWindowW(L"Progman", nullptr));
     for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, L"WorkerW", nullptr));) in(w);
 }
+// Issue #352: escondendo a SHELLDLL_DefView inteira, o Lively Wallpaper achava que a mesa do Windows tinha sido
+// refeita (ele procura a WorkerW pela DefView) e reiniciava o papel de parede sem parar, abrindo e fechando. Agora só a
+// lista de ícones dentro dela (SysListView32 "FolderView") some; a DefView continua como o Windows deixou.
+HWND IconList(HWND dv) { HWND l = FindWindowExW(dv, nullptr, L"SysListView32", nullptr); return l ? l : nullptr; }
 int HideExplorerIcons() {
     int n = 0;
     ForEachExplorerIconView([&](HWND dv) {
-        if (!IsWindowVisible(dv)) return;
-        SetPropW(dv, PROP_ICONES, (HANDLE)1);
-        ShowWindow(dv, SW_HIDE);
+        HWND l = IconList(dv);
+        if (!l || !IsWindowVisible(l)) return;
+        SetPropW(l, PROP_ICONES, (HANDLE)1);
+        ShowWindow(l, SW_HIDE);
         n++;
     });
     return n;
@@ -1013,10 +1028,12 @@ int HideExplorerIcons() {
 int RestoreExplorerIcons() {  // também roda no vigia (outro processo): sem Log
     int n = 0;
     ForEachExplorerIconView([&](HWND dv) {
-        if (!GetPropW(dv, PROP_ICONES)) return;
-        RemovePropW(dv, PROP_ICONES);
-        ShowWindow(dv, SW_SHOWNA);
-        n++;
+        for (HWND w : { dv, IconList(dv) }) {  // dv: escondida pela build-60 (a DefView inteira)
+            if (!w || !GetPropW(w, PROP_ICONES)) continue;
+            RemovePropW(w, PROP_ICONES);
+            ShowWindow(w, SW_SHOWNA);
+            n++;
+        }
     });
     return n;
 }
@@ -2129,6 +2146,7 @@ bool mesa::IsDeskWindow(HWND h) {
     return IsDeskClass(c);
 }
 bool mesa::Standalone() { return g_standalone.load(); }
+bool mesa::PapelAnimado() { return g_live; }
 
 // a faixa do papel de parede atrás da barra de menus, como a mesa a desenhou (o mesmo corte e estilo da tela):
 // a barra do Tahoe é transparente e a cor do texto segue o que está atrás dela

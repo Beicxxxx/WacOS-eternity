@@ -1174,6 +1174,37 @@ void CALLBACK FgEvent(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD
     }
 }
 
+// Issue #357: o ícone do Calendário mostra o dia de hoje, como no Mac (o PNG do pacote traz uma data fixa). Por cima
+// do corpo do ícone (80% do desenho do pacote): o fundo branco, o dia da semana em vermelho e o número grande.
+bool IsCalendarApp(const App& a) {
+    if (g_customIcon[a.id]) return false;  // ícone escolhido pela pessoa fica como está
+    const std::wstring& e = a.exe;
+    static const std::wstring nome = [] { std::wstring n = EXE_CALENDAR; for (auto& c : n) c = towlower(c); return n; }();
+    return e.size() >= nome.size() && e.compare(e.size() - nome.size(), nome.size(), nome) == 0;
+}
+void DrawCalendarDate(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, D2D1_RECT_F iw) {
+    static IDWriteTextFormat* tfDia = ui::Format(58, DWRITE_FONT_WEIGHT_LIGHT, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    static IDWriteTextFormat* tfSemana = ui::Format(17, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (!tfDia || !tfSemana) return;
+    SYSTEMTIME st; GetLocalTime(&st);
+    wchar_t sem[32] = {}, dia[8];
+    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &st, L"ddd", sem, 32, nullptr);
+    for (wchar_t* p = sem; *p; p++) *p = towupper(*p);
+    for (wchar_t* p = sem; *p; p++) if (*p == L'.') { *p = 0; break; }  // "TER." -> "TER"
+    swprintf_s(dia, L"%d", st.wDay);
+    float W = iw.right - iw.left, m = W * 0.10f, B = W - 2 * m;
+    D2D1_RECT_F body{ iw.left + m, iw.top + m, iw.right - m, iw.bottom - m };
+    br->SetColor(D2D1::ColorF(1, 1, 1, 1));
+    rt->FillRoundedRectangle(D2D1::RoundedRect(body, B * 0.225f, B * 0.225f), br);
+    D2D1_MATRIX_3X2_F antes; rt->GetTransform(&antes);
+    rt->SetTransform(D2D1::Matrix3x2F::Scale(B / 100.f, B / 100.f) * D2D1::Matrix3x2F::Translation(body.left, body.top) * antes);
+    br->SetColor(D2D1::ColorF(0.96f, 0.23f, 0.21f, 1));
+    rt->DrawTextW(sem, (UINT32)wcslen(sem), tfSemana, D2D1::RectF(0, 8, 100, 30), br);
+    br->SetColor(D2D1::ColorF(0.16f, 0.16f, 0.17f, 1));
+    rt->DrawTextW(dia, (UINT32)wcslen(dia), tfDia, D2D1::RectF(0, 22, 100, 96), br);
+    rt->SetTransform(antes);
+}
+
 // A etiqueta com o nome (pt, na janela dos ícones, sempre em pé): embaixo, acima do ícone com a setinha para baixo;
 // dos lados, ao lado do ícone com a setinha apontando para ele (como no Mac com o Dock à esquerda ou à direita).
 struct LabelBox { D2D1_RECT_F r{}; D2D1_POINT_2F tri[3]{}; std::wstring t; };
@@ -1429,6 +1460,7 @@ void Paint() {
             D2D1_RECT_F iw = Up(ir);
             rt->SetTransform(base);
             if (b) rt->DrawBitmap(b, iw, 1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);  // reduz 256 px sem serrilhar
+            if (b && mac && !leo && it.kind == I_APP && IsCalendarApp(apps::list[it.app])) DrawCalendarDate(rt, br, iw);  // issue #357
             else if (it.kind == I_APP) { if (apps::list[it.app].finder) ui::DrawFolder(rt, iw, 0xE8B7); }
             else if (it.kind == I_DOWNLOADS) ui::DrawFolder(rt, iw, 0xE896);
             else if (it.kind == I_FOLDER) ui::DrawFolder(rt, iw, 0xE8B7);

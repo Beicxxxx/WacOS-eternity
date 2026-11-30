@@ -7853,6 +7853,17 @@ static LRESULT OnLaunchRequest(const COPYDATASTRUCT* cd) {
         return GetCurrentProcessId();
     }
     if (!g_reserva) return 0;
+    if (!g_finderNativo) {
+        // issue #346: a reserva nasceu antes de a pessoa trocar o idioma e abria o Finder no idioma antigo. Idioma
+        // mudou: recusa (quem pediu abre um Finder novo, já no idioma certo) e sai; o Shell prepara outra reserva
+        int antes = idioma::Current();
+        idioma::Reload();
+        if (idioma::Current() != antes) {
+            Log(L"reserva: o idioma mudou desde que ela abriu; saindo para o Shell preparar outra");
+            PostQuitMessage(0);
+            return 0;
+        }
+    }
     std::wstring cmd((const wchar_t*)cd->lpData, cd->cbData / sizeof(wchar_t));
     int argc; wchar_t** argv = CommandLineToArgvW(cmd.c_str(), &argc);
     LoadOptions();  // opções atuais (visão, ícones, barra lateral, janela) antes dos argumentos do pedido

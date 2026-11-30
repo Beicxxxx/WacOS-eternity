@@ -1408,6 +1408,12 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == 7) { KillTimer(g_msg, 7); Changed(); return 0; }
         if (w == 1) {
             if (g_stopOtherMappings && (g_swapLeftModifiers || g_macSpaceKeys)) UpdateKeyboardRemap();
+            {   // issue #335: a Economia de energia liga e desliga sem aviso nos ajustes: o vidro é refeito quando muda
+                static int semT = -1;
+                int st = backdrop::SemTransparencia() ? 1 : 0;
+                if (semT >= 0 && st != semT) backdrop::Reload();
+                semT = st;
+            }
             static int ticks;
             if (ticks++ % 60 == 0) AutoAppearance();
             Changed(); CheckFullscreen(); HideTaskbars(); shell::ApplyWorkArea(); if (shell::Setting(L"finder_reserva", L"1") == L"1") EnsureReserve(); EnsureScreenshot();

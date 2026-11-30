@@ -35,6 +35,7 @@
 #include <dxgi1_4.h>
 #include "../comum/gpu.h"
 #include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.Security.Authorization.AppCapabilityAccess.h>
 #include <winrt/Windows.Graphics.DirectX.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <windows.graphics.capture.interop.h>
@@ -228,7 +229,13 @@ std::vector<wuc::CompositionEffectFactory> g_frostFx;
 int g_frostOk = -1;  // índice da receita que funciona; -2 = nenhuma (fundo puro)
 bool g_leveFosco = false;  // modo leve (leve.cpp) valendo para o fosco: sem o desfoque extra
 
+// Issue #335: com a Economia de energia do Windows ligada (notebook na bateria) ou "Efeitos de transparência" desligado,
+// o Windows não entrega o fundo desfocado: o fosco ficava preto (Dock, barra de menus, widgets). Como o "Reduzir
+// transparência" do Mac, vira um cinza sólido no tema claro ou escuro.
+bool g_semTransp = false;  // o que valia no último Reload
+winrt::Windows::UI::Color Col(float r, float g, float b, float a);  // mais abaixo
 wuc::CompositionBrush MakeFrost() {
+    if (g_semTransp) return g_comp.CreateColorBrush(ui::Dark() ? Col(0.14f, 0.14f, 0.15f, 1) : Col(0.92f, 0.92f, 0.93f, 1));
     if (g_frostFx.empty() && g_frostOk == -1) {
         auto src = [] { return wuc::CompositionEffectSourceParameter(L"fundo"); };
         auto add = [&](IGraphicsEffect fx) {
@@ -569,6 +576,12 @@ std::atomic<bool> st_nonDesk{ true };
 // ser rápida, o ritmo sobe de novo até 30/s. Janela mexendo ou conteúdo de app atrás do vidro seguem a 60/s.
 double g_papelGap = 33;     // ms entre montagens quando só o papel de parede mudou
 bool g_pollSoPapel = false; // a montagem pedida agora é só pelo papel de parede
+// Issues #348/#350 (build-60): o ritmo que se ajusta valia também para a nossa mesa (widgets arrastados, a Central de
+// Notificações rolando por cima dela): depois de uma montagem lenta o vidro esperava até 1 s e ficava para trás. Agora
+// só vale com um papel de parede animado de verdade (a mesa transparente, ou quadros da mesa do Explorador).
+std::atomic<bool> st_deskExplorer{ false };  // o último quadro "só papel de parede" veio da Progman/WorkerW
+bool PapelVivo() { return mesa::PapelAnimado() || st_deskExplorer.load(); }
+double PapelGap() { return PapelVivo() ? g_papelGap : 33.0; }
 std::mutex st_mx;
 void Dump();
 double CapturasMb(size_t& n);  // memória de vídeo segura pelas capturas (2 quadros por janela)
@@ -606,9 +619,9 @@ LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == 1) frameDirty = true; else capDirty = true;
         static double last = 0;
         bool soPapel = w == 1 && !capDirty && !st_nonDesk.load();  // só o papel de parede animado: até 30 por segundo
-        double gap = soPapel ? g_papelGap : 15.5;
+        double gap = soPapel ? PapelGap() : 15.5;
         if (anim::Now() - last >= gap) { last = anim::Now(); g_pollSoPapel = soPapel; st_nonDesk = false; Poll(w != 1); }
-        else SetTimer(h, T_RG + 1, soPapel ? (UINT)g_papelGap : 16, nullptr);  // cedo demais: monta no próximo tique (uma vez só)
+        else SetTimer(h, T_RG + 1, soPapel ? (UINT)PapelGap() : 16, nullptr);  // cedo demais: monta no próximo tique (uma vez só)
         return 0;
     }
     // o que ficou pendente; o temporizador só existe enquanto há algo (antes acordava 60 vezes/s sempre)
@@ -617,7 +630,7 @@ LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g_pollSoPapel = !capDirty && !st_nonDesk.load();
         st_nonDesk = false;
         Poll(false);
-        if (frameDirty || capDirty) SetTimer(h, T_RG + 1, g_pollSoPapel && !capDirty ? (UINT)g_papelGap : 16, nullptr);
+        if (frameDirty || capDirty) SetTimer(h, T_RG + 1, g_pollSoPapel && !capDirty ? (UINT)PapelGap() : 16, nullptr);
         return 0;
     }
     if (m == WM_TIMER && w == T_RG && g_busy) return 0;
@@ -795,6 +808,7 @@ std::shared_ptr<WinCap> StartCap(HWND h) {
             if (c->relevant) {
                 wchar_t cl[48] = {}; GetClassNameW(c->h, cl, 48);
                 if (wcscmp(cl, L"Progman") && wcscmp(cl, L"WorkerW") && wcscmp(cl, L"SequoiaMesa")) st_nonDesk = true;
+                else st_deskExplorer = wcscmp(cl, L"SequoiaMesa") != 0;
                 std::lock_guard<std::mutex> lk(st_mx); st_frameBy[cl]++;
             }
             if (c->relevant && !posted.exchange(true)) PostMessageW(msgWnd, WM_RG_FRAME, 1, 0);
@@ -1246,7 +1260,7 @@ void Poll(bool refresh) {
     }
     bool go = capDirty.exchange(false);
     const bool soPapel = !go && g_pollSoPapel;
-    if (!go && frameDirty && anim::Now() - lastFrameCompose >= (soPapel ? g_papelGap - 1 : 15)) go = true;
+    if (!go && frameDirty && anim::Now() - lastFrameCompose >= (soPapel ? PapelGap() - 1 : 15)) go = true;
     if (!go) return;
     frameDirty = false;
     lastFrameCompose = anim::Now();
@@ -1264,7 +1278,8 @@ void Poll(bool refresh) {
     double ms = anim::Now() - t0;
     st_msSoma += ms; st_msMax = std::max(st_msMax, ms);
     if (ms > 12 && slow++ < 20) Log(L"vidro real: montagem lenta, %.1f ms", ms);
-    if (soPapel) {  // issue #276: o ritmo do papel de parede animado segue o tempo da montagem
+    if (!PapelVivo()) g_papelGap = 33;  // sem papel de parede animado: nada de ritmo lento guardado
+    else if (soPapel) {  // issue #276: o ritmo do papel de parede animado segue o tempo da montagem
         double antes = g_papelGap;
         if (ms > 25) g_papelGap = std::min(1000.0, std::max(g_papelGap * 2, ms * 4));
         else if (ms < 10) g_papelGap = std::max(33.0, g_papelGap * 0.85);
@@ -1273,7 +1288,7 @@ void Poll(bool refresh) {
             ultimoLog = GetTickCount();
             Log(L"vidro real: papel de parede animado %ls (montagem %.0f ms, uma a cada %.0f ms)", g_papelGap >= 200 ? L"em ritmo lento" : L"em ritmo normal", ms, g_papelGap);
         }
-    } else if (ms > 250) g_papelGap = std::max(g_papelGap, 250.0);  // a placa está engasgada: o papel de parede espera
+    } else if (ms > 250) g_papelGap = std::max(g_papelGap, 250.0);  // a placa está engasgada: o papel de parede espera (só com ele animado)
 }
 
 bool Init() {
@@ -1282,6 +1297,20 @@ bool Init() {
     tried = true; lastTry = GetTickCount();
     try {
         if (!wgc::GraphicsCaptureSession::IsSupported()) { Log(L"vidro real: captura de janelas indisponível"); return false; }
+        // Issue #337: em alguns Windows (26H2) o IsBorderRequired(false) só vale depois de pedir a captura sem borda;
+        // sem o pedido aparecia a borda amarela em volta das janelas atrás do vidro. Fora da thread da interface (o
+        // .get() não pode esperar numa STA); as capturas abertas depois já saem sem borda.
+        static bool pediu = false;
+        if (!pediu) {
+            pediu = true;
+            std::thread([] {
+                try { winrt::init_apartment(winrt::apartment_type::multi_threaded); } catch (...) {}
+                try {
+                    auto st = wgc::GraphicsCaptureAccess::RequestAccessAsync(wgc::GraphicsCaptureAccessKind::Borderless).get();
+                    Log(L"vidro real: captura sem borda %ls", st == winrt::Windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus::Allowed ? L"permitida" : L"recusada pelo Windows");
+                } catch (...) { Log(L"vidro real: pedido de captura sem borda indisponível neste Windows"); }
+            }).detach();
+        }
         if (!d3d) {
             // a placa da tela: os quadros capturados vêm do DWM; noutra placa cada um seria copiado entre as duas (comum/gpu.h)
             HRESULT hr = gpu::CriarNaTela(D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, &d3d, &ctx);
@@ -1661,6 +1690,13 @@ void Use(Entry& e, bool want) {
 
 const backdrop::Style& backdrop::Current() { return g_style; }
 bool backdrop::Liquid() { return g_style.liquid && !g_style.reduce; }
+bool backdrop::SemTransparencia() {
+    DWORD v = 1, n = sizeof(v);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"EnableTransparency",
+                     RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS && v == 0) return true;
+    SYSTEM_POWER_STATUS ps{};
+    return GetSystemPowerStatus(&ps) && ps.SystemStatusFlag == 1;  // Economia de energia ligada
+}
 
 void backdrop::Restart() {
     Log(L"vidro real: reiniciado pelo usuário (estava %ls%ls)", rg::active ? L"ligado" : L"desligado", rg::semCaptura ? L", desistido" : L"");
@@ -1692,6 +1728,11 @@ void backdrop::Reload() {
     // modo leve (leve.cpp: PC fraco ou na bateria): também sem o vidro real, e o fosco sem o desfoque extra (MakeFrost)
     leve::Atualizar();
     bool leveMudou = g_leveFosco != leve::Ativo();
+    {   // issue #335: transparência do Windows ligou ou desligou (Economia de energia): o fosco é refeito
+        bool st = backdrop::SemTransparencia();
+        if (st != g_semTransp) { leveMudou = true; Log(L"vidro: transparência do Windows %ls", st ? L"desligada (economia de energia ou ajuste): fosco em cinza sólido" : L"de volta"); }
+        g_semTransp = st;
+    }
     g_leveFosco = leve::Ativo();
     if (g_leveFosco) s.real = false;
     // issue #31: o log só dizia "estava desligado" e parecia defeito; agora diz quem segurou o vidro real

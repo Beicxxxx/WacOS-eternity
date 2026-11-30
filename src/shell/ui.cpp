@@ -721,6 +721,8 @@ void ui::Acrylic(HWND h, DWORD tint) {
     float a = backdrop::AdjustAlpha((tint >> 24) / 255.f);
     tint = (tint & 0x00FFFFFFu) | ((DWORD)std::lround(std::clamp(a, 0.f, 1.f) * 255) << 24);
     ACCENT_POLICY ap{ 4 /*ACCENT_ENABLE_ACRYLICBLURBEHIND*/, 0, tint, 0 };
+    // issue #335: sem transparência no Windows o acrílico vira a cor da tinta, opaca (preta no escuro): cinza sólido
+    if (backdrop::SemTransparencia()) { ap.state = 1 /*ACCENT_ENABLE_GRADIENT*/; ap.gradient = ui::Dark() ? 0xFF262423u : 0xFFEDEBEBu; }
     WCA_DATA d{ 19 /*WCA_ACCENT_POLICY*/, &ap, sizeof(ap) };
     fn(h, &d);
 }

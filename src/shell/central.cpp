@@ -2226,7 +2226,9 @@ void DragTo(float x) {
         g_brightWant = v;
         if (!g_brightBusy.exchange(true)) std::thread(BrightWorker).detach();
     }
-    Paint();
+    // issues #329/#269: um mouse de 1000 Hz mandava 1000 WM_MOUSEMOVE por segundo, e cada um redesenhava a Central
+    // inteira (vidro, blocos, ícones). Agora o desenho espera o próximo quadro da tela: um por quadro, o valor mais novo
+    ui::FrameClock(g_wnd, WM_CC_FRAME, true);
 }
 
 void OpenSettings(const wchar_t* page) { Close(); shell::OpenSettings(page); }

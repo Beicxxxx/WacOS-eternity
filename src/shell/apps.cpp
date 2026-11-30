@@ -1258,7 +1258,7 @@ static HWINEVENTHOOK g_abrindoEv;
 static void CALLBACK VigiaAbriu(HWND, UINT, UINT_PTR id, DWORD) {
     HWND h = g_abriu;
     bool clicou = GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0;
-    if (!h || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || clicou || GetTickCount64() - g_abriuEm > 1500) { KillTimer(nullptr, id); g_abriu = nullptr; return; }
+    if (!h || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || clicou || GetTickCount64() - g_abriuEm > 3000) { KillTimer(nullptr, id); g_abriu = nullptr; return; }
     HWND fg = GetForegroundWindow();
     DWORD pa = 0, pf = 0;
     GetWindowThreadProcessId(h, &pa);

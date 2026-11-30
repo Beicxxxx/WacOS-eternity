@@ -453,6 +453,7 @@ bool TopColor(int barPx, float& r, float& g, float& b, bool baixo = false);
 // quando o papel de parede é refeito: com key igual ao que se passou, não copia nada e devolve true
 bool Papel(void*& key, int& w, int& h, RECT& tela, std::vector<BYTE>& px);
 bool Standalone();                      // sem Explorador agora (qualquer thread)
+bool PapelAnimado();                    // papel de parede animado atrás da mesa transparente (qualquer thread)
 void WallpaperNow(const std::wstring& path);  // o Ajustes escolheu este papel de parede: mostra já
 void DepoisDoJogo();                    // modo jogo acabou: refaz a mesa se a tela mudou durante o jogo
 // App antigo da Loja (UWP: Segurança do Windows...) não abre sem o Explorador (a janela dele vem de uma peça
@@ -678,6 +679,7 @@ void CaptureVisible(bool show);        // Captura de Tela do projeto: mostrar as
 const Style& Current();
 bool Liquid();                         // Liquid Glass ligado (e transparência não reduzida)
 void Reload();                         // lê os ajustes e reaplica em todos os vidros
+bool SemTransparencia();               // "Efeitos de transparência" desligado ou Economia de energia ligada (issue #335)
 float AdjustAlpha(float a);            // opacidade da tinta conforme os ajustes
 D2D1_COLOR_F AdjustTint(D2D1_COLOR_F c);
 }
