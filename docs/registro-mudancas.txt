@@ -2207,3 +2207,8 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - A linha da data do Calendário entrou no meio do 'if (b) ... else if' do dock.cpp: a pasta de reserva era
     desenhada por cima do Finder, dos Downloads e da Lixeira. A data agora é desenhada depois. O Rust não tinha o erro.
   Compilado (build.cmd shell) e instalado no PC. DESFAZER: git revert do commit.
+
+[2026-11-30 22:20] Issue #359: comandos do menu do app dentro do laço do menu (C++ 5f87e15, Rust)
+  - menubar.cpp/menubar.rs: antes do comando, WM_ENTERMENULOOP, WM_INITMENU, WM_INITMENUPOPUP e WM_MENUSELECT; depois
+    WM_UNINITMENUPOPUP e WM_EXITMENULOOP (o After Effects só age dentro do laço). Instalado no PC. Não testado no After Effects.
+  DESFAZER: git revert 5f87e15.
