@@ -58,7 +58,7 @@ const float PAD_SEQUOIA = 10;     // espaço de cada lado de um ícone de status
 #define PAD (liquid::On() ? 8.f : PAD_SEQUOIA)
 
 bool g_overflow;  // macOS 27: algum ícone da bandeja não coube na barra (mostra a »)
-enum Kind { K_LOGO, K_APP, K_MENU, K_TRAY, K_NET, K_SPOT, K_CC, K_CLOCK, K_MORE, K_BATT, K_SOUND, K_BT, K_INPUT, K_SIRI, K_STATS };
+enum Kind { K_LOGO, K_APP, K_MENU, K_TRAY, K_NET, K_SPOT, K_CC, K_CLOCK, K_LETRA, K_MORE, K_BATT, K_SOUND, K_BT, K_INPUT, K_SIRI, K_STATS };
 struct Hit { D2D1_RECT_F r; Kind kind; int index; };
 
 HWND g_bar, g_owner;            // g_bar: a barra do monitor principal
@@ -1036,6 +1036,26 @@ void Render() {
         rt->DrawTextW(t.c_str(), (UINT32)t.size(), tfN, D2D1::RectF(r - w + PAD, 0, r, H), br);
         r -= w;
     }
+    // #342: a letra da música aqui em cima, à esquerda do relógio (a linha que está tocando, cortada se for longa).
+    // Sem faixa ou sem letra nada ocupa o lugar; barra_letra=0 tira.
+    if (shell::Setting(L"barra_letra", L"1") != L"0") {
+        std::wstring t = ilha::LetraTexto();
+        if (!t.empty()) {
+            const float maxW = 260.f;
+            if (ui::TextWidth(tfN, t) > maxW) {
+                std::wstring corte = t;
+                while (!corte.empty() && ui::TextWidth(tfN, corte + L"…") > maxW) corte.pop_back();
+                t = corte + L"…";
+            }
+            float w = std::min(ui::TextWidth(tfN, t), maxW) + 2 * PAD;
+            if (r - w > limD) {
+                add(D2D1::RectF(r - w, 0, r, H), K_LETRA, 0);
+                br->SetColor(litNow ? D2D1::ColorF(1, 1, 1) : fgc);
+                rt->DrawTextW(t.c_str(), (UINT32)t.size(), tfN, D2D1::RectF(r - w + PAD, 0, r - PAD, H), br);
+                r -= w;
+            }
+        }
+    }
     // microfone/câmera em uso (issue #8, todos os temas): como no macOS, uma bolinha de 6 pt no vão entre a Central de
     // Controle e a data/hora: laranja = microfone, verde = câmera (a câmera ganha). barra_privacidade=0 tira.
     if (shell::Setting(L"barra_privacidade", L"1") != L"0")
@@ -1695,6 +1715,7 @@ void Click(D2D1_POINT_2F p, bool right) {
         });
         break;
     }  // painel da Central de Controle (central.cpp)
+    case K_LETRA: ilha::LetraToggle(); break;  // #342: liga/desliga a letra (na ilha e aqui em cima)
     case K_CLOCK: {
         if (!right) { notificacoes::Toggle(); break; }  // clique: Central de Notificações; botão direito: data e ajustes
         SYSTEMTIME st; GetLocalTime(&st);
