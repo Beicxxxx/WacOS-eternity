@@ -18,6 +18,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <mmsystem.h>
+#include <tlhelp32.h>
 #pragma comment(lib, "winmm.lib")
 
 HINSTANCE shell::inst;
@@ -97,7 +98,83 @@ const UINT WM_APP_VOLUME = WM_APP + 42;
 const UINT WM_APP_SIRI = WM_APP + 45;  // Win+S
 static bool g_volumeKeys = true;  // ajuste volume_mac: teclas de volume com o aviso do Mac (0 = o Windows trata)
 
+static std::atomic_bool g_swapLeftModifiers, g_macSpaceKeys, g_stopOtherMappings, g_remapBlocked;
+static bool g_swappedAlt, g_swappedCtrl, g_remapSpaceHeld;
+
+static void UpdateKeyboardRemap() {
+    g_swapLeftModifiers = shell::Setting(L"trocar_alt_ctrl_esquerdos", L"0") == L"1";
+    g_macSpaceKeys = shell::Setting(L"atalhos_espaco_mac", L"0") == L"1";
+    g_stopOtherMappings = shell::Setting(L"parar_mapeamentos_externos", L"0") == L"1";
+    if (!g_stopOtherMappings || (!g_swapLeftModifiers && !g_macSpaceKeys)) {
+        g_remapBlocked = false;
+        return;
+    }
+    bool blocked = false;
+    DWORD session = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) { g_remapBlocked = true; return; }
+    HANDLE processes = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (processes == INVALID_HANDLE_VALUE) { g_remapBlocked = true; return; }
+    PROCESSENTRY32W entry{ sizeof(entry) };
+    if (Process32FirstW(processes, &entry)) do {
+        if (_wcsicmp(entry.szExeFile, L"PowerToys.KeyboardManagerEngine.exe") != 0 &&
+            _wcsnicmp(entry.szExeFile, L"AutoHotkey", 10) != 0) continue;
+        DWORD otherSession = 0;
+        if (!ProcessIdToSessionId(entry.th32ProcessID, &otherSession) || otherSession != session) continue;
+        blocked = true;
+        if (_wcsicmp(entry.szExeFile, L"PowerToys.KeyboardManagerEngine.exe") == 0) {
+            // Evento de saída usado pelo próprio módulo. Os outros PowerToys continuam rodando.
+            if (HANDLE stop = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\TerminateKBMSharedEvent-a787c967-55b6-47de-94d9-56f39fed839e")) {
+                SetEvent(stop);
+                CloseHandle(stop);
+            }
+        }
+    } while (Process32NextW(processes, &entry));
+    CloseHandle(processes);
+    g_remapBlocked = blocked;
+}
+
+static bool RemapMacKeyboard(const KBDLLHOOKSTRUCT& key, WPARAM message) {
+    if ((key.flags & LLKHF_INJECTED) || key.dwExtraInfo == KEY_MARK) return false;
+    const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+    const bool active = !g_remapBlocked && !bloqueio::Active();
+    if (key.vkCode == VK_SPACE) {
+        if (g_remapSpaceHeld) {
+            if (!down) g_remapSpaceHeld = false;
+            return true;
+        }
+        if (!down || !active || !g_macSpaceKeys || GetAsyncKeyState(VK_SHIFT) < 0 ||
+            GetAsyncKeyState(VK_RMENU) < 0 || GetAsyncKeyState(VK_RCONTROL) < 0 ||
+            GetAsyncKeyState(VK_LWIN) < 0 || GetAsyncKeyState(VK_RWIN) < 0) return false;
+        const bool heldCtrl = GetAsyncKeyState(VK_LCONTROL) < 0;
+        const bool heldAlt = GetAsyncKeyState(VK_LMENU) < 0;
+        const bool physicalCtrl = g_swappedCtrl || (heldCtrl && !g_swappedAlt);
+        const bool physicalAlt = g_swappedAlt || (heldAlt && !g_swappedCtrl);
+        if (physicalCtrl == physicalAlt) return false;
+        g_remapSpaceHeld = true;
+        if (physicalAlt) {
+            if (heldAlt) { Inject(0xE8, false); Inject(0xE8, true); }
+            PostMessageW(g_msg, WM_APP_SPOTLIGHT, 0, 0);
+        } else {
+            const DWORD modifier = g_swappedCtrl ? VK_LMENU : VK_LCONTROL;
+            Inject(modifier, true);
+            Inject(VK_LWIN, false);
+            Inject(VK_SPACE, false);
+            Inject(VK_SPACE, true);
+            Inject(VK_LWIN, true);
+            Inject(modifier, false);
+        }
+        return true;
+    }
+    if (key.vkCode != VK_LMENU && key.vkCode != VK_LCONTROL) return false;
+    bool& swapped = key.vkCode == VK_LMENU ? g_swappedAlt : g_swappedCtrl;
+    if (!swapped && (!down || !active || !g_swapLeftModifiers)) return false;
+    Inject(key.vkCode == VK_LMENU ? VK_LCONTROL : VK_LMENU, !down);
+    swapped = down;
+    return true;
+}
+
 static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
+    if (code == HC_ACTION && RemapMacKeyboard(*reinterpret_cast<KBDLLHOOKSTRUCT*>(l), w)) return 1;
     if (code == HC_ACTION && w == WM_KEYDOWN && ((KBDLLHOOKSTRUCT*)l)->vkCode == VK_CAPITAL) ilha::CapsLock();  // Ilha Dinâmica: aviso do Caps Lock
     if (code == HC_ACTION && g_volumeKeys && !bloqueio::Active()) {
         // teclas de volume (Fn + F-teclas): o Shell muda o volume em 16 passos e mostra o aviso do Mac
@@ -376,6 +453,13 @@ static void KeyThread() {
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0)) {}
     if (g_kbHook) UnhookWindowsHookEx(g_kbHook);
+}
+
+static void EnsureKeyThread(bool needed) {
+    static bool started;
+    if (!needed || started) return;
+    started = true;
+    std::thread(KeyThread).detach();
 }
 
 // O log vai para o disco numa thread própria. Gravando direto (fwprintf + fflush a cada linha), a thread da interface
@@ -1214,7 +1298,8 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == reload && reload) {  // o Ajustes do Sistema gravou ajustes.txt
         g_macKeys = !shell::SoDock() && shell::Setting(L"atalhos_mac", L"1") == L"1"; g_winHVoz = shell::Setting(L"atalho_win_h", L"ocultar") == L"voz"; g_seletorMac = shell::Setting(L"seletor_mac", L"1") != L"0";
-        g_spotAtalho = LeAtalhoSpot();
+        g_spotAtalho = LeAtalhoSpot(); UpdateKeyboardRemap();
+        EnsureKeyThread(g_swapLeftModifiers || g_macSpaceKeys);
         static int lastLiquid = -1;
         if (lastLiquid < 0) lastLiquid = liquid::Leopard() ? 3 : liquid::Golden() ? 2 : liquid::On();
         static int lastTheme = -1;  // 0 Sequoia, 1 Tahoe, 2 Golden Gate, 3 Leopard
@@ -1309,6 +1394,7 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_TIMER:
         if (w == 7) { KillTimer(g_msg, 7); Changed(); return 0; }
         if (w == 1) {
+            if (g_stopOtherMappings && (g_swapLeftModifiers || g_macSpaceKeys)) UpdateKeyboardRemap();
             static int ticks;
             if (ticks++ % 60 == 0) AutoAppearance();
             Changed(); CheckFullscreen(); HideTaskbars(); shell::ApplyWorkArea(); if (shell::Setting(L"finder_reserva", L"1") == L"1") EnsureReserve(); EnsureScreenshot();
@@ -1582,11 +1668,11 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     // só Dock: a tecla Windows, o Alt+Tab e a captura de tela ficam com o Windows (o gancho só deixa passar)
     g_fullHook = !soDock && shell::Setting(L"tecla_windows_launchpad", L"1") == L"1";
     g_macKeys = !soDock && shell::Setting(L"atalhos_mac", L"1") == L"1"; g_winHVoz = shell::Setting(L"atalho_win_h", L"ocultar") == L"voz"; g_seletorMac = shell::Setting(L"seletor_mac", L"1") != L"0";
-    g_spotAtalho = LeAtalhoSpot();
+    g_spotAtalho = LeAtalhoSpot(); UpdateKeyboardRemap();
     g_capturaExe = !soDock && GetFileAttributesW((shell::dir + L"\\" EXE_SCREENSHOT).c_str()) != INVALID_FILE_ATTRIBUTES;
     if (!soDock) EnsureScreenshot();
     g_volumeKeys = shell::Setting(L"volume_mac", L"1") == L"1";
-    if (g_fullHook || g_volumeKeys || (!soDock && shell::Setting(L"bloqueio", L"1") != L"0")) std::thread(KeyThread).detach();  // sem o Launchpad: só barra teclas com a tela travada
+    EnsureKeyThread(g_fullHook || g_volumeKeys || g_swapLeftModifiers || g_macSpaceKeys || (!soDock && shell::Setting(L"bloqueio", L"1") != L"0"));  // sem o Launchpad: só barra teclas com a tela travada
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
     jogo::GanchoPosicao(OnWinEvent, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);  // sai no modo jogo (jogo.cpp)
     SetTimer(g_msg, 1, 1000, nullptr);
@@ -1683,7 +1769,8 @@ int shell::RodarNativo(HINSTANCE hi, const std::wstring& dirBin, const std::wstr
     g_capturaExe = GetFileAttributesW((shell::dir + L"\\" EXE_SCREENSHOT).c_str()) != INVALID_FILE_ATTRIBUTES;
     EnsureScreenshot();
     g_volumeKeys = shell::Setting(L"volume_mac", L"1") == L"1";
-    if (g_fullHook || g_volumeKeys) std::thread(KeyThread).detach();
+    g_spotAtalho = LeAtalhoSpot(); UpdateKeyboardRemap();
+    EnsureKeyThread(g_fullHook || g_volumeKeys || g_swapLeftModifiers || g_macSpaceKeys);
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
     jogo::GanchoPosicao(OnWinEvent, WINEVENT_OUTOFCONTEXT);  // sai no modo jogo (jogo.cpp)
     SetTimer(g_msg, 1, 1000, nullptr);

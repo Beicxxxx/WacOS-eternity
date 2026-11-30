@@ -2639,6 +2639,16 @@ Page Teclado() {
                                  [](int i) { SetSetting(L"atalho_win_h", i == 1 ? L"voz" : L"ocultar"); }),
                            Note(L"Win+Q encerra o app, Win+H oculta o app e Win+W fecha a janela, como Command no Mac. Desligado, esses atalhos voltam ao Windows.") },
                          L"Atalhos"));
+    p.groups.push_back(G({
+        Toggle(L"Trocar Alt e Ctrl esquerdos", [] { return Setting(L"trocar_alt_ctrl_esquerdos", L"0") == L"1"; },
+               [](bool on) { SetSetting(L"trocar_alt_ctrl_esquerdos", on ? L"1" : L"0"); }),
+        Toggle(L"Atalhos de Espaço do Mac", [] { return Setting(L"atalhos_espaco_mac", L"0") == L"1"; },
+               [](bool on) { SetSetting(L"atalhos_espaco_mac", on ? L"1" : L"0"); }),
+        Note(L"Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada."),
+        Toggle(L"Evitar conflitos com outros mapeadores", [] { return Setting(L"parar_mapeamentos_externos", L"0") == L"1"; },
+               [](bool on) { SetSetting(L"parar_mapeamentos_externos", on ? L"1" : L"0"); }),
+        Note(L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo. Para reativá-lo, desligue esta opção e reative o módulo no PowerToys. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.") },
+        L"Mapeamento do Teclado"));
     return p;
 }
 Page Mouse() {
