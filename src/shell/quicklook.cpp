@@ -141,7 +141,13 @@ public:
     void STDMETHODCALLTYPE OnMediaPlayerEvent(MFP_EVENT_HEADER* e) override {
         if (!e) return;
         HWND w = FindWindowW(L"ShellQuickLook", nullptr);
-        if (e->eEventType == MFP_EVENT_TYPE_MEDIAITEM_SET) PostMessageW(w, WM_QL_MEDIA, 1, FAILED(e->hrEvent));
+        if (e->eEventType == MFP_EVENT_TYPE_MEDIAITEM_CREATED) {
+            // o arquivo foi aberto fora da thread da interface (CreateMediaItemFromURL assíncrono): entra no player agora
+            auto* c = (MFP_MEDIAITEM_CREATED_EVENT*)e;
+            if (FAILED(e->hrEvent) || !c->pMediaItem || !e->pMediaPlayer || FAILED(e->pMediaPlayer->SetMediaItem(c->pMediaItem)))
+                PostMessageW(w, WM_QL_MEDIA, 3, FAILED(e->hrEvent) ? e->hrEvent : E_FAIL);
+        }
+        else if (e->eEventType == MFP_EVENT_TYPE_MEDIAITEM_SET) PostMessageW(w, WM_QL_MEDIA, 1, FAILED(e->hrEvent));
         else if (e->eEventType == MFP_EVENT_TYPE_PLAYBACK_ENDED) PostMessageW(w, WM_QL_MEDIA, 2, 0);
         else if (e->eEventType == MFP_EVENT_TYPE_ERROR) PostMessageW(w, WM_QL_MEDIA, 3, e->hrEvent);
     }
@@ -1149,7 +1155,11 @@ void MediaStart(const std::wstring& path) {
         for (HWND x : { g_vid, g_ctl, g_ctlBack }) if (x) apps::ours.push_back(x);
     }
     if (!g_mcb) g_mcb = new MediaCb;
-    if (FAILED(MFPCreateMediaPlayer(path.c_str(), FALSE, 0, g_mcb, g_vid, &g_mp))) { g_mp = nullptr; return; }
+    // O player nasce vazio e o arquivo abre em segundo plano (CreateMediaItemFromURL assíncrono). Com o caminho direto
+    // no MFPCreateMediaPlayer o Media Foundation abria o arquivo na thread da interface: o Dock e a barra de menus
+    // paravam ~1 s a cada vídeo aberto no Quick Look (sentinela: pilha no MFPlay.DLL, 30/11/2026)
+    if (FAILED(MFPCreateMediaPlayer(nullptr, FALSE, 0, g_mcb, g_vid, &g_mp))) { g_mp = nullptr; return; }
+    if (FAILED(g_mp->CreateMediaItemFromURL(path.c_str(), FALSE, 0, nullptr))) { MediaStop(); return; }
     g_mp->SetVolume(g_vol);
     g_mp->SetBorderColor(RGB(0, 0, 0));
     g_ctlMoveAt = GetTickCount();
