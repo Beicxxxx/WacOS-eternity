@@ -1,4 +1,4 @@
-﻿// As páginas do Ajustes do Sistema, na ordem e com os nomes do macOS Sequoia (pt-BR). Cada uma
+// As páginas do Ajustes do Sistema, na ordem e com os nomes do macOS Sequoia (pt-BR). Cada uma
 // mostra e muda o equivalente do Windows; o que não tem como ser feito aqui abre a página do Windows.
 #include "ajustes.h"
 #include "../comum/fonte_cjk.h" // a reserva para coreano, japonês e chinês
@@ -1705,13 +1705,21 @@ Page CentralControle() {
                      [] { return Setting(L"barra_icones_todos", L"0") == L"1" ? 2 : Setting(L"barra_seta", L"0") == L"1" ? 1 : 0; },
                      [](int i) { SetSetting(L"barra_icones_todos", i == 2 ? L"1" : L"0"); SetSetting(L"barra_seta", i == 1 ? L"1" : L"0"); });
     tray.icon = 0xE71D; tray.iconColor = C_GRAY;
+    Row trayStyle = Popup(L"Estilo dos ícones da barra de menus", { L"Original", L"Minimal" },
+                          [] { return Setting(L"barra_icone_estilo", L"minimal") == L"original" ? 0 : 1; },
+                          [](int i) { SetSetting(L"barra_icone_estilo", i == 0 ? L"original" : L"minimal"); });
+    trayStyle.icon = 0xE790; trayStyle.iconColor = C_GRAY;
+    Row trayGray = Toggle(L"Filtro em tons de cinza para ícones originais", [] { return Setting(L"barra_icone_cinza", L"1") != L"0"; },
+                          [](bool v) { SetSetting(L"barra_icone_cinza", v ? L"1" : L"0"); },
+                          L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.");
+    trayGray.icon = 0xE771; trayGray.iconColor = C_GRAY;
     // o vidro da barra também aqui, à vista (antes só em Aparência > Transparência e Efeitos); o mesmo barra_vidro
     Row barGlass = Toggle(L"Barra de menus de vidro (Liquid Glass)", [] { return Setting(L"barra_vidro", L"0") == L"1"; },
                           [](bool v) { SetSetting(L"barra_vidro", v ? L"1" : L"0"); },
                           L"O vidro do Dock atrás da barra de menus: as letras ficam legíveis em qualquer papel de parede.");
     barGlass.icon = 0xE790; barGlass.iconColor = C_BLUE;
     barGlass.enabled = Setting(L"liquid_glass", L"0") == L"1" && Setting(L"reduzir_transparencia", L"0") != L"1" && Setting(L"leopard", L"0") != L"1";
-    p.groups.push_back(G({ tray, barGlass }, L"Barra de Menus", L"Ícones que os aplicativos põem na área de notificação do Windows."));
+    p.groups.push_back(G({ tray, trayStyle, trayGray, barGlass }, L"Barra de Menus", L"Ícones que os aplicativos põem na área de notificação do Windows."));
     // issue #44: uso do sistema na barra (como o Stats e o iStat Menus no Mac)
     auto uso = [](const wchar_t* rotulo, const wchar_t* chave, wchar_t icone) {
         std::wstring k = chave;

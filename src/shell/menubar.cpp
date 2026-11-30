@@ -6,6 +6,8 @@
 static const wchar_t* IconePC() { return shell::Setting(L"sobre_mac", L"pc") == L"macstudio" ? L"pack:macstudio" : L"sym:pc"; }
 #include "../menu/context_menu.h"
 #include <shellapi.h>
+#include <shlwapi.h>
+#include <d2d1_3.h>
 #include <dwmapi.h>
 #include <wincodec.h>
 #include <shlobj.h>
@@ -707,6 +709,590 @@ const std::vector<BYTE>& IconPixels(HICON ic, UINT px) {
     return g_iconCache.back().bgra;
 }
 
+// ---- ícones estilizados (SVG monocromático) e personalizados da barra de menus
+std::atomic<int> g_trayIconRev{ 0 };
+int g_dragTrayIdx = -1;
+HWND g_dragBar = nullptr;
+float g_dragStartX = 0.f;
+bool g_dragMoved = false;
+
+bool CmdHeld() {
+    return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+}
+
+std::wstring LowerStr(std::wstring s) {
+    for (auto& c : s) c = towlower(c);
+    return s;
+}
+std::wstring SanitizeTrayKey(std::wstring s) {
+    s = LowerStr(std::move(s));
+    for (auto& c : s) if (c < 32 || wcschr(L"\\/:*?\"<>|", c)) c = L'_';
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'.')) s.pop_back();
+    while (!s.empty() && s.front() == L' ') s.erase(0, 1);
+    return s;
+}
+std::wstring TrayFileKey(const TrayIcon& t) {
+    std::wstring p = SanitizeTrayKey(ProgramaDoIcone(t.hwnd));
+    return p.empty() ? SanitizeTrayKey(TrayKey(t)) : p;
+}
+std::vector<std::wstring> LoadTrayOrder() {
+    std::vector<std::wstring> v;
+    std::wstring s = shell::Setting(L"barra_icones_ordem", L"");
+    size_t a = 0, b;
+    while ((b = s.find(L'|', a)) != std::wstring::npos) { if (b > a) v.push_back(s.substr(a, b - a)); a = b + 1; }
+    if (a < s.size()) v.push_back(s.substr(a));
+    return v;
+}
+void SaveTrayOrder(const std::vector<std::wstring>& order) {
+    std::wstring out;
+    for (auto& k : order) {
+        if (k.empty()) continue;
+        if (!out.empty()) out += L"|";
+        out += k;
+    }
+    shell::SetSetting(L"barra_icones_ordem", out);
+}
+std::vector<int> OrderedVisibleTrayIndices() {
+    std::vector<int> vis;
+    for (int i = 0; i < (int)tray::icons.size(); i++) {
+        auto& t = tray::icons[i];
+        if (t.hidden || !t.icon || !IsShown(t) || tray::IsPrivacy(t)) continue;
+        vis.push_back(i);
+    }
+    auto saved = LoadTrayOrder();
+    if (saved.empty()) return vis;
+    std::vector<int> ordered;
+    std::vector<bool> used(vis.size(), false);
+    for (auto& sk : saved) {
+        for (size_t j = 0; j < vis.size(); j++) {
+            if (used[j]) continue;
+            if (!_wcsicmp(TrayFileKey(tray::icons[vis[j]]).c_str(), sk.c_str())) {
+                ordered.push_back(vis[j]);
+                used[j] = true;
+            }
+        }
+    }
+    for (size_t j = 0; j < vis.size(); j++) if (!used[j]) ordered.push_back(vis[j]);
+    return ordered;
+}
+std::wstring MenubarBuiltinDir() {
+    size_t sl = shell::dir.find_last_of(L'\\');
+    if (sl == std::wstring::npos) return L"";
+    return shell::dir.substr(0, sl) + L"\\icones\\menubar\\";
+}
+std::wstring MenubarCustomDir() {
+    static std::wstring d;
+    if (d.empty()) {
+        PWSTR p = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &p))) {
+            d = std::wstring(p) + L"\\Shell\\icones-menubar\\";
+            CoTaskMemFree(p);
+        }
+    }
+    return d;
+}
+std::wstring BuiltinTraySlug(const TrayIcon& t) {
+    std::wstring exe = LowerStr(ProgramaDoIcone(t.hwnd));
+    std::wstring tip = LowerStr(TrayKey(t));
+    std::wstring fullTip = LowerStr(t.tip);
+    auto has = [&](const wchar_t* kw) {
+        return exe.find(kw) != std::wstring::npos || tip.find(kw) != std::wstring::npos || fullTip.find(kw) != std::wstring::npos;
+    };
+    auto eq = [&](const wchar_t* kw) {
+        return exe == kw || tip == kw;
+    };
+    if (has(L"clash-verge") || has(L"clash verge") || has(L"verge-mihomo")) return L"clash-verge";
+    if (has(L"clash") || has(L"mihomo") || has(L"flclash")) return L"clash";
+    if (has(L"claude")) return L"claude";
+    if (has(L"codex") || has(L"chatgpt") || has(L"openai")) return L"codex";
+    if (has(L"antigravity")) return L"antigravity";
+    if (has(L"figma")) return L"figma";
+    if (has(L"notion")) return L"notion";
+    if (has(L"eagle")) return L"eagle";
+    if (has(L"wechat") || has(L"weixin") || has(L"\x5FAE\x4FE1")) return L"wechat";
+    if (has(L"youdaodict") || has(L"youdao") || has(L"\x6709\x9053")) return L"youdaodict";
+    if (has(L"onedrive")) return L"onedrive";
+    if (has(L"googledrive") || has(L"google drive")) return L"googledrive";
+    if (has(L"icloud")) return L"icloud";
+    if (has(L"dropbox")) return L"dropbox";
+    if (has(L"discord")) return L"discord";
+    if (has(L"telegram")) return L"telegram";
+    if (has(L"whatsapp")) return L"whatsapp";
+    if (has(L"qqmusic") || has(L"qq music") || has(L"qq\x97F3\x4E50")) return L"qqmusic";
+    if (eq(L"qq") || eq(L"tim") || has(L"tencent qq") || tip.rfind(L"qq ", 0) == 0 || tip.rfind(L"qq(", 0) == 0) return L"qq";
+    if (eq(L"line") || tip.rfind(L"line ", 0) == 0) return L"line";
+    if (has(L"outlook") || eq(L"olk")) return L"outlook";
+    if (has(L"docker")) return L"docker";
+    if (has(L"nvidia") || has(L"nvcontainer") || has(L"nvtray") || has(L"geforce")) return L"nvidia";
+    if (has(L"cloudflare") || has(L"warp-cli")) return L"cloudflare";
+    if (has(L"sunshine")) return L"sunshine";
+    if (has(L"streamdeck") || has(L"stream deck")) return L"streamdeck";
+    if (has(L"logioptions") || has(L"logi options") || has(L"logitech")) return L"logioptions";
+    if (has(L"flexdesigner") || has(L"flex designer")) return L"flexdesigner";
+    if (has(L"grammarly")) return L"grammarly";
+    if (has(L"spotify")) return L"spotify";
+    if (has(L"cloudmusic") || has(L"netease") || has(L"\x7F51\x6613\x4E91")) return L"neteasemusic";
+    if (has(L"steam")) return L"steam";
+    if (has(L"epicgames") || has(L"epic games")) return L"epicgames";
+    if (has(L"battle.net") || has(L"battlenet")) return L"battlenet";
+    if (has(L"ubisoft") || eq(L"upc")) return L"ubisoft";
+    if (has(L"powertoys awake") || (has(L"awake") && (exe.find(L"powertoys") != std::wstring::npos || fullTip.find(L"powertoys") != std::wstring::npos))) return L"powertoys-awake";
+    if (has(L"powertoys")) return L"powertoys";
+    if (has(L"asus")) return L"asus";
+    if (has(L"bluetooth")) return L"bluetooth";
+    if (has(L"phone link") || has(L"yourphone") || has(L"phoneexperiencehost")) return L"iphone";
+    if (has(L"xunlei") || has(L"thunder") || has(L"\x8FC5\x96F7")) return L"xunlei";
+    if (has(L"baidunetdisk") || has(L"baidu netdisk") || has(L"\x767E\x5EA6\x7F51\x76D8")) return L"baidunetdisk";
+    if (has(L"aliyundrive") || has(L"aliyun drive") || has(L"adrive") || has(L"\x963F\x91CC\x4E91\x76D8")) return L"aliyundrive";
+    if (has(L"quarkclouddrive") || has(L"quark drive") || has(L"quark") || has(L"\x5938\x514B\x7F51\x76D8")) return L"quarkdrive";
+    if (has(L"uu_agent") || has(L"uubooster") || has(L"uu booster") || has(L"uu\x52A0\x901F\x5668")) return L"uu";
+    if (has(L"vortex")) return L"vortex";
+    return L"";
+}
+std::wstring BuiltinTraySvgPath(const TrayIcon& t) {
+    std::wstring slug = BuiltinTraySlug(t);
+    if (slug.empty()) return L"";
+    std::wstring dir = MenubarBuiltinDir();
+    if (dir.empty()) return L"";
+    std::wstring f = dir + slug + L".svg";
+    return GetFileAttributesW(f.c_str()) != INVALID_FILE_ATTRIBUTES ? f : L"";
+}
+std::wstring CustomTrayIconPath(const std::wstring& key) {
+    if (key.empty()) return L"";
+    std::wstring dir = MenubarCustomDir();
+    if (dir.empty()) return L"";
+    std::wstring svg = dir + key + L".svg";
+    if (GetFileAttributesW(svg.c_str()) != INVALID_FILE_ATTRIBUTES) return svg;
+    std::wstring png = dir + key + L".png";
+    if (GetFileAttributesW(png.c_str()) != INVALID_FILE_ATTRIBUTES) return png;
+    return L"";
+}
+bool DeleteCustomTrayFiles(const std::wstring& key) {
+    if (key.empty()) return false;
+    std::wstring dir = MenubarCustomDir();
+    if (dir.empty()) return false;
+    bool any = false;
+    if (DeleteFileW((dir + key + L".svg").c_str())) any = true;
+    if (DeleteFileW((dir + key + L".png").c_str())) any = true;
+    return any;
+}
+std::map<std::wstring, std::wstring> LoadTrayModeOverrides() {
+    std::map<std::wstring, std::wstring> m;
+    std::wstring s = shell::Setting(L"barra_icone_modos", L"");
+    size_t a = 0;
+    while (a < s.size()) {
+        size_t b = s.find(L'|', a);
+        std::wstring tok = b == std::wstring::npos ? s.substr(a) : s.substr(a, b - a);
+        size_t eq = tok.find(L'=');
+        if (eq != std::wstring::npos && eq > 0 && eq + 1 < tok.size())
+            m[LowerStr(tok.substr(0, eq))] = LowerStr(tok.substr(eq + 1));
+        if (b == std::wstring::npos) break;
+        a = b + 1;
+    }
+    return m;
+}
+std::wstring GetTrayModeOverride(const std::wstring& key) {
+    auto m = LoadTrayModeOverrides();
+    auto it = m.find(LowerStr(key));
+    return it == m.end() ? L"" : it->second;
+}
+void SetTrayModeOverride(const std::wstring& key, const std::wstring& mode) {
+    if (key.empty()) return;
+    auto m = LoadTrayModeOverrides();
+    std::wstring k = LowerStr(key);
+    if (mode.empty()) m.erase(k);
+    else m[k] = LowerStr(mode);
+    std::wstring out;
+    for (auto& [mk, mv] : m) {
+        if (!out.empty()) out += L"|";
+        out += mk + L"=" + mv;
+    }
+    shell::SetSetting(L"barra_icone_modos", out);
+}
+bool TrayStyleIsMinimal() { return shell::Setting(L"barra_icone_estilo", L"minimal") == L"minimal"; }
+bool TrayOriginalGrayscale() { return shell::Setting(L"barra_icone_cinza", L"1") != L"0"; }
+
+enum TrayVisualKind { TV_ORIGINAL, TV_STYLIZED, TV_CUSTOM };
+struct TrayVisual { TrayVisualKind kind = TV_ORIGINAL; std::wstring path; };
+
+TrayVisual EffectiveTrayVisual(const TrayIcon& t) {
+    std::wstring key = TrayFileKey(t);
+    if (std::wstring custom = CustomTrayIconPath(key); !custom.empty()) return { TV_CUSTOM, custom };
+    if (std::wstring builtin = BuiltinTraySvgPath(t); !builtin.empty()) {
+        std::wstring ov = GetTrayModeOverride(key);
+        bool useMinimal = ov.empty() ? TrayStyleIsMinimal() : (ov == L"minimal");
+        if (useMinimal) return { TV_STYLIZED, builtin };
+    }
+    return { TV_ORIGINAL, L"" };
+}
+
+static void ResampleSquare(const std::vector<BYTE>& src, UINT sw, UINT sh, UINT px, float fillRatio, std::vector<BYTE>& out) {
+    out.assign((size_t)px * px * 4, 0);
+    if (!sw || !sh || !px) return;
+    float target = std::max(1.f, px * fillRatio);
+    float ox = (px - target) * 0.5f, oy = (px - target) * 0.5f;
+    for (UINT y = 0; y < px; y++) {
+        float ny = (y + 0.5f - oy) / target;
+        if (ny < 0.f || ny >= 1.f) continue;
+        float sy0 = std::max(0.f, (y - oy) / target * sh);
+        float sy1 = std::min((float)sh, (y + 1.f - oy) / target * sh);
+        int iy0 = std::clamp((int)std::floor(sy0), 0, (int)sh - 1);
+        int iy1 = std::clamp((int)std::ceil(sy1) - 1, iy0, (int)sh - 1);
+        for (UINT x = 0; x < px; x++) {
+            float nx = (x + 0.5f - ox) / target;
+            if (nx < 0.f || nx >= 1.f) continue;
+            float sx0 = std::max(0.f, (x - ox) / target * sw);
+            float sx1 = std::min((float)sw, (x + 1.f - ox) / target * sw);
+            int ix0 = std::clamp((int)std::floor(sx0), 0, (int)sw - 1);
+            int ix1 = std::clamp((int)std::ceil(sx1) - 1, ix0, (int)sw - 1);
+            float acc[4] = {}, wsum = 0.f;
+            for (int yy = iy0; yy <= iy1; yy++) {
+                float wy = std::min(sy1, (float)(yy + 1)) - std::max(sy0, (float)yy);
+                if (wy <= 0.f) continue;
+                for (int xx = ix0; xx <= ix1; xx++) {
+                    float wx = std::min(sx1, (float)(xx + 1)) - std::max(sx0, (float)xx);
+                    if (wx <= 0.f) continue;
+                    float w = wx * wy;
+                    size_t i = ((size_t)yy * sw + xx) * 4;
+                    for (int c = 0; c < 4; c++) acc[c] += src[i + c] * w;
+                    wsum += w;
+                }
+            }
+            if (wsum > 0.f) {
+                size_t o = ((size_t)y * px + x) * 4;
+                for (int c = 0; c < 4; c++) out[o + c] = (BYTE)std::clamp((int)std::lround(acc[c] / wsum), 0, 255);
+            }
+        }
+    }
+}
+
+bool RasterizeSvg(const std::wstring& path, UINT px, std::vector<BYTE>& out) {
+    out.assign((size_t)px * px * 4, 0);
+    const UINT R = std::max<UINT>(128, px * 4);
+    std::vector<BYTE> hi((size_t)R * R * 4, 0);
+    IWICImagingFactory* wic = nullptr;
+    ID2D1Factory1* d2d = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return false;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, (void**)&d2d))) {
+        wic->Release(); return false;
+    }
+    bool ok = false;
+    IWICBitmap* bmp = nullptr;
+    ID2D1RenderTarget* rt = nullptr;
+    ID2D1DeviceContext5* dc = nullptr;
+    IStream* in = nullptr;
+    ID2D1SvgDocument* svg = nullptr;
+    if (SUCCEEDED(wic->CreateBitmap(R, R, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp))) {
+        auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (SUCCEEDED(d2d->CreateWicBitmapRenderTarget(bmp, props, &rt)) &&
+            SUCCEEDED(rt->QueryInterface(&dc)) &&
+            SUCCEEDED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &in)) &&
+            SUCCEEDED(dc->CreateSvgDocument(in, D2D1::SizeF((float)R, (float)R), &svg)) && svg) {
+            ID2D1SvgElement* root = nullptr;
+            svg->GetRoot(&root);
+            if (root) {
+                D2D1_SVG_VIEWBOX vb{};
+                bool hasVb = root->IsAttributeSpecified(L"viewBox") &&
+                             SUCCEEDED(root->GetAttributeValue(L"viewBox", D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &vb, sizeof(vb))) &&
+                             vb.width > 0 && vb.height > 0;
+                if (!hasVb) {
+                    D2D1_SVG_LENGTH w{ 0, D2D1_SVG_LENGTH_UNITS_NUMBER }, h{ 0, D2D1_SVG_LENGTH_UNITS_NUMBER };
+                    root->GetAttributeValue(L"width", &w);
+                    root->GetAttributeValue(L"height", &h);
+                    if (w.value > 0 && h.value > 0 && w.units == D2D1_SVG_LENGTH_UNITS_NUMBER) {
+                        vb = { 0, 0, w.value, h.value };
+                        root->SetAttributeValue(L"viewBox", D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &vb, sizeof(vb));
+                    }
+                }
+                root->SetAttributeValue(L"width", D2D1_SVG_LENGTH{ (float)R, D2D1_SVG_LENGTH_UNITS_NUMBER });
+                root->SetAttributeValue(L"height", D2D1_SVG_LENGTH{ (float)R, D2D1_SVG_LENGTH_UNITS_NUMBER });
+                root->Release();
+            }
+            dc->BeginDraw();
+            dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+            dc->DrawSvgDocument(svg);
+            if (SUCCEEDED(dc->EndDraw()))
+                ok = SUCCEEDED(bmp->CopyPixels(nullptr, R * 4, (UINT)hi.size(), hi.data()));
+        }
+    }
+    if (svg) svg->Release();
+    if (in) in->Release();
+    if (dc) dc->Release();
+    if (rt) rt->Release();
+    if (bmp) bmp->Release();
+    d2d->Release();
+    wic->Release();
+    if (!ok) return false;
+    UINT rw = R, rh = R;
+    ui::TrimToSquare(rw, rh, hi);
+    ResampleSquare(hi, rw, rh, px, 0.94f, out);
+    return true;
+}
+
+bool LoadRasterTrayIcon(const std::wstring& path, UINT px, std::vector<BYTE>& out) {
+    UINT w = 0, h = 0;
+    std::vector<BYTE> src;
+    if (!ui::LoadPhoto(path, 256, w, h, src) || !w || !h || src.size() < (size_t)w * h * 4) return false;
+    if (w != h) {
+        UINT s = std::max(w, h);
+        std::vector<BYTE> sq((size_t)s * s * 4, 0);
+        UINT ox = (s - w) / 2, oy = (s - h) / 2;
+        for (UINT y = 0; y < h; y++) memcpy(&sq[(((size_t)(y + oy)) * s + ox) * 4], &src[(size_t)y * w * 4], (size_t)w * 4);
+        src.swap(sq); w = h = s;
+    }
+    out.assign((size_t)px * px * 4, 0);
+    for (UINT y = 0; y < px; y++) {
+        float sy = ((y + 0.5f) * h / px) - 0.5f;
+        int y0 = std::clamp((int)std::floor(sy), 0, (int)h - 1), y1 = std::min(y0 + 1, (int)h - 1);
+        float fy = std::clamp(sy - y0, 0.f, 1.f);
+        for (UINT x = 0; x < px; x++) {
+            float sx = ((x + 0.5f) * w / px) - 0.5f;
+            int x0 = std::clamp((int)std::floor(sx), 0, (int)w - 1), x1 = std::min(x0 + 1, (int)w - 1);
+            float fx = std::clamp(sx - x0, 0.f, 1.f);
+            size_t i00 = ((size_t)y0 * w + x0) * 4, i10 = ((size_t)y0 * w + x1) * 4;
+            size_t i01 = ((size_t)y1 * w + x0) * 4, i11 = ((size_t)y1 * w + x1) * 4;
+            size_t o = ((size_t)y * px + x) * 4;
+            for (int c = 0; c < 4; c++) {
+                float v0 = src[i00 + c] * (1 - fx) + src[i10 + c] * fx;
+                float v1 = src[i01 + c] * (1 - fx) + src[i11 + c] * fx;
+                out[o + c] = (BYTE)std::clamp((int)std::lround(v0 * (1 - fy) + v1 * fy), 0, 255);
+            }
+        }
+    }
+    return true;
+}
+
+bool IsMonochromePixels(const std::vector<BYTE>& p) {
+    bool white = true, black = true, any = false;
+    for (size_t k = 0; k + 3 < p.size(); k += 4) {
+        if (p[k + 3] < 64) continue;
+        any = true;
+        for (int c = 0; c < 3; c++) {
+            white &= p[k + c] >= p[k + 3] * 0.85f;
+            black &= p[k + c] <= p[k + 3] * 0.15f;
+        }
+    }
+    return any && (white || black);
+}
+
+void TintMonochrome(std::vector<BYTE>& p, bool dark, float darkAlpha, float lightAlpha) {
+    const BYTE ink = dark ? 255 : 0;
+    const float mul = dark ? darkAlpha : lightAlpha;
+    for (size_t k = 0; k + 3 < p.size(); k += 4) {
+        float a = (p[k + 3] / 255.f) * mul;
+        BYTE c = (BYTE)std::lround(ink * a);
+        p[k] = p[k + 1] = p[k + 2] = c;
+        p[k + 3] = (BYTE)std::lround(a * 255.f);
+    }
+}
+
+void ApplyGrayscaleFilter(std::vector<BYTE>& mono, bool dark) {
+    float lmin = 1, lmax = 0;
+    for (size_t k = 0; k + 3 < mono.size(); k += 4) {
+        float a = mono[k + 3] / 255.f;
+        if (a < 0.5f) continue;
+        float l = std::clamp((0.2126f * mono[k + 2] + 0.7152f * mono[k + 1] + 0.0722f * mono[k]) / 255.f / a, 0.f, 1.f);
+        lmin = std::min(lmin, l); lmax = std::max(lmax, l);
+    }
+    bool detail = lmax - lmin > 0.25f;
+    BYTE ink = dark ? 255 : 0;
+    for (size_t k = 0; k + 3 < mono.size(); k += 4) {
+        float a = mono[k + 3] / 255.f;
+        if (a <= 0.004f) { mono[k] = mono[k + 1] = mono[k + 2] = mono[k + 3] = 0; continue; }
+        float oa = a;
+        if (detail) {
+            float l = std::clamp((0.2126f * mono[k + 2] + 0.7152f * mono[k + 1] + 0.0722f * mono[k]) / 255.f / a, 0.f, 1.f);
+            float t = std::clamp((l - lmin) / (lmax - lmin), 0.f, 1.f);
+            oa = a * (dark ? 0.30f + 0.70f * t : 1.f - 0.70f * t);
+        }
+        oa *= dark ? 0.96f : 0.88f;
+        BYTE c = (BYTE)std::lround(ink * oa);
+        mono[k] = mono[k + 1] = mono[k + 2] = c;
+        mono[k + 3] = (BYTE)std::lround(oa * 255);
+    }
+}
+
+struct FileIconCacheKey {
+    std::wstring path;
+    UINT px = 0;
+    bool dark = false;
+    bool forMenu = false;
+    int rev = 0;
+    bool operator<(const FileIconCacheKey& o) const {
+        return std::tie(path, px, dark, forMenu, rev) < std::tie(o.path, o.px, o.dark, o.forMenu, o.rev);
+    }
+};
+std::map<FileIconCacheKey, std::vector<BYTE>> g_fileIconCache;
+
+std::vector<BYTE> ResolveTrayPixels(const TrayIcon& t, UINT px, bool dark, bool forMenu) {
+    TrayVisual vis = EffectiveTrayVisual(t);
+    if (vis.kind == TV_STYLIZED || vis.kind == TV_CUSTOM) {
+        FileIconCacheKey ck{ vis.path, px, dark, forMenu, g_trayIconRev.load() };
+        if (auto it = g_fileIconCache.find(ck); it != g_fileIconCache.end()) return it->second;
+        if (g_fileIconCache.size() > 128) g_fileIconCache.clear();
+        std::wstring ext = vis.path.size() > 4 ? LowerStr(vis.path.substr(vis.path.size() - 4)) : L"";
+        std::vector<BYTE> p;
+        bool ok = (ext == L".svg") ? RasterizeSvg(vis.path, px, p) : LoadRasterTrayIcon(vis.path, px, p);
+        if (ok && p.size() == (size_t)px * px * 4) {
+            if (vis.kind == TV_STYLIZED || IsMonochromePixels(p))
+                TintMonochrome(p, dark, forMenu ? 1.0f : 0.96f, forMenu ? 1.0f : 0.88f);
+            return g_fileIconCache[ck] = std::move(p);
+        }
+    }
+    std::vector<BYTE> p = IconPixels(t.icon, px);
+    if (forMenu) {
+        if (IsMonochromePixels(p)) TintMonochrome(p, dark, 1.0f, 1.0f);
+    } else if (TrayOriginalGrayscale()) {
+        ApplyGrayscaleFilter(p, dark);
+    }
+    return p;
+}
+
+static bool SaveTrayPng(const std::wstring& path, UINT w, UINT h, const std::vector<BYTE>& pbgra) {
+    std::vector<BYTE> px(pbgra);
+    for (size_t i = 0; i + 3 < px.size(); i += 4)
+        if (BYTE a = px[i + 3]; a && a < 255) for (int c = 0; c < 3; c++) px[i + c] = (BYTE)std::min(255, px[i + c] * 255 / a);
+    IWICImagingFactory* wic = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return false;
+    bool ok = false;
+    IWICStream* st = nullptr; IWICBitmapEncoder* enc = nullptr; IWICBitmapFrameEncode* fr = nullptr;
+    std::wstring tmp = path + L".tmp";
+    if (SUCCEEDED(wic->CreateStream(&st)) && SUCCEEDED(st->InitializeFromFilename(tmp.c_str(), GENERIC_WRITE)) &&
+        SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && SUCCEEDED(enc->Initialize(st, WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(enc->CreateNewFrame(&fr, nullptr)) && SUCCEEDED(fr->Initialize(nullptr)) && SUCCEEDED(fr->SetSize(w, h))) {
+        WICPixelFormatGUID f = GUID_WICPixelFormat32bppBGRA;
+        ok = SUCCEEDED(fr->SetPixelFormat(&f)) && IsEqualGUID(f, GUID_WICPixelFormat32bppBGRA) &&
+             SUCCEEDED(fr->WritePixels(h, w * 4, (UINT)px.size(), px.data())) && SUCCEEDED(fr->Commit()) && SUCCEEDED(enc->Commit());
+    }
+    if (fr) fr->Release();
+    if (enc) enc->Release();
+    if (st) st->Release();
+    wic->Release();
+    ok = ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (!ok) DeleteFileW(tmp.c_str());
+    return ok;
+}
+
+static void NotifyTrayIconChanged() {
+    static UINT msg = RegisterWindowMessageW(L"ShellIconeMudou");
+    if (HWND s = FindWindowW(L"ShellMensagens", nullptr)) PostMessageW(s, msg, 0, 0);
+}
+
+static bool SaveCustomTrayIcon(const std::wstring& key, const std::wstring& src) {
+    if (key.empty() || src.empty()) return false;
+    std::wstring dir = MenubarCustomDir();
+    if (dir.empty()) return false;
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    std::wstring ext = src.size() > 4 ? LowerStr(src.substr(src.size() - 4)) : L"";
+    if (ext == L".svg") {
+        std::vector<BYTE> test;
+        if (!RasterizeSvg(src, 32, test)) return false;
+        std::wstring dst = dir + key + L".svg";
+        if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) return false;
+        DeleteFileW((dir + key + L".png").c_str());
+        return true;
+    }
+    UINT w = 0, h = 0;
+    std::vector<BYTE> px;
+    bool isIcon = ext == L".ico" || ext == L".exe" || ext == L".dll" || ext == L".lnk";
+    bool ok = isIcon ? ui::ShellImage(src, 256, w, h, px, true) : ui::LoadPhoto(src, 256, w, h, px);
+    if (!ok && !isIcon) ok = ui::ShellImage(src, 256, w, h, px, true);
+    if (!ok || !w || !h || px.size() < (size_t)w * h * 4) return false;
+    if (isIcon) ui::TrimToSquare(w, h, px);
+    if (w != h) {
+        UINT s = std::max(w, h);
+        std::vector<BYTE> sq((size_t)s * s * 4, 0);
+        UINT ox = (s - w) / 2, oy = (s - h) / 2;
+        for (UINT y = 0; y < h; y++) memcpy(&sq[(((size_t)(y + oy)) * s + ox) * 4], &px[(size_t)y * w * 4], (size_t)w * 4);
+        px.swap(sq); w = h = s;
+    }
+    ui::Downscale(w, h, px, 256);
+    if (!SaveTrayPng(dir + key + L".png", w, h, px)) return false;
+    DeleteFileW((dir + key + L".svg").c_str());
+    return true;
+}
+
+void ChooseTrayIcon(const std::wstring& name, const std::wstring& key) {
+    std::thread([name, key] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        std::wstring finder = shell::dir + L"\\" EXE_FINDER;
+        if (GetFileAttributesW(finder.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            wchar_t tmp[MAX_PATH], res[MAX_PATH];
+            GetTempPathW(MAX_PATH, tmp);
+            GetTempFileNameW(tmp, L"mbi", 0, res);
+            PWSTR pics = nullptr; std::wstring start;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &pics))) { start = pics; CoTaskMemFree(pics); }
+            auto q = [](const std::wstring& s) { return L"\"" + s + L"\""; };
+            std::wstring tipos = std::wstring(Tr(L"Imagens")) + L"|*.svg;*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic||" +
+                                 Tr(L"Ícones e programas") + L"|*.ico;*.exe;*.dll";
+            std::wstring cmd = q(finder) + L" " + q(start) + L" --escolher abrir --tipos " + q(tipos) + L" --tipo 0 --ok " + q(Tr(L"Escolher")) +
+                               L" --resultado " + q(res);
+            STARTUPINFOW si{ sizeof(si) }; PROCESS_INFORMATION pi{};
+            if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                AllowSetForegroundWindow(pi.dwProcessId);
+                CloseHandle(pi.hThread);
+                WaitForSingleObject(pi.hProcess, INFINITE);
+                DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
+                CloseHandle(pi.hProcess);
+                std::wstring path;
+                if (code == 0) {
+                    FILE* f = nullptr;
+                    if (!_wfopen_s(&f, res, L"r, ccs=UTF-8") && f) {
+                        wchar_t line[2048];
+                        while (path.empty() && fgetws(line, 2048, f)) {
+                            std::wstring l = line;
+                            while (!l.empty() && (l.back() == L'\n' || l.back() == L'\r')) l.pop_back();
+                            if (!l.empty() && l.rfind(L"tipo=", 0) != 0) path = l;
+                        }
+                        fclose(f);
+                    }
+                }
+                DeleteFileW(res);
+                if (!path.empty() && SaveCustomTrayIcon(key, path)) {
+                    SetTrayModeOverride(key, L"");
+                    NotifyTrayIconChanged();
+                }
+                CoUninitialize();
+                return;
+            }
+            DeleteFileW(res);
+        }
+        IFileOpenDialog* dlg = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+            std::wstring imgs = Tr(L"Imagens"), icos = Tr(L"Ícones e programas");
+            COMDLG_FILTERSPEC f[] = { { imgs.c_str(), L"*.svg;*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic" },
+                                      { icos.c_str(), L"*.ico;*.exe;*.dll" } };
+            dlg->SetFileTypes(2, f);
+            wchar_t title[300]; swprintf_s(title, Tr(L"Escolha o novo ícone de “%ls”"), name.c_str());
+            dlg->SetTitle(title);
+            FILEOPENDIALOGOPTIONS o = 0;
+            dlg->GetOptions(&o);
+            dlg->SetOptions(o | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+            PWSTR pics = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &pics))) {
+                IShellItem* fo = nullptr;
+                if (SUCCEEDED(SHCreateItemFromParsingName(pics, nullptr, IID_PPV_ARGS(&fo)))) { dlg->SetDefaultFolder(fo); fo->Release(); }
+                CoTaskMemFree(pics);
+            }
+            if (SUCCEEDED(dlg->Show(nullptr))) {
+                IShellItem* it = nullptr;
+                PWSTR p = nullptr;
+                if (SUCCEEDED(dlg->GetResult(&it)) && SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
+                    if (SaveCustomTrayIcon(key, p)) {
+                        SetTrayModeOverride(key, L"");
+                        NotifyTrayIconChanged();
+                    }
+                    CoTaskMemFree(p);
+                }
+                if (it) it->Release();
+            }
+            dlg->Release();
+        }
+        CoUninitialize();
+    }).detach();
+}
+
 // ---- desenho
 void DrawLogo(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float cx, float cy) {
     // logo próprio (não usamos a marca da Apple): quatro quadradinhos arredondados
@@ -1232,38 +1818,21 @@ void Render() {
         }
     }
     UINT px = (UINT)std::lround(17 * sc);
-    for (int i = (int)tray::icons.size() - 1; i >= 0; i--) {
+    auto visTray = OrderedVisibleTrayIndices();
+    for (int k = (int)visTray.size() - 1; k >= 0; k--) {
+        int i = visTray[k];
         auto& t = tray::icons[i];
-        if (t.hidden || !t.icon || !IsShown(t) || tray::IsPrivacy(t)) continue;  // o do Windows: vira a bolinha
         if (r - 37 < (limD > 0 ? limD + 34 : leftEnd + 60)) { g_overflow = true; break; }  // sem espaço: some, como no Mac (macOS 27: aparece a »)
         auto bx = slot(17, K_TRAY, i);
-        std::vector<BYTE> mono = IconPixels(t.icon, px);
-        // como os ícones-modelo do Mac: uma cor só, a mesma do texto da barra (branco no escuro, preto no claro);
-        // o desenho de dentro (ícone de fundo cheio: Discord, WhatsApp) sai pela transparência, nunca por cinza
-        // ou pela cor do original, que deixava o ícone azulado/acinzentado em cima do papel de parede.
-        float lmin = 1, lmax = 0;
-        for (size_t k = 0; k < mono.size(); k += 4) {
-            float a = mono[k + 3] / 255.f;
-            if (a < 0.5f) continue;
-            float l = std::clamp((0.2126f * mono[k + 2] + 0.7152f * mono[k + 1] + 0.0722f * mono[k]) / 255.f / a, 0.f, 1.f);
-            lmin = std::min(lmin, l); lmax = std::max(lmax, l);
-        }
-        bool detail = lmax - lmin > 0.25f;  // tem desenho de dentro (senão é só a silhueta)
-        BYTE ink = dark ? 255 : 0;
-        for (size_t k = 0; k < mono.size(); k += 4) {
-            float a = mono[k + 3] / 255.f;
-            if (a <= 0.004f) { mono[k] = mono[k + 1] = mono[k + 2] = mono[k + 3] = 0; continue; }
-            float oa = a;
-            if (detail) {
-                float l = std::clamp((0.2126f * mono[k + 2] + 0.7152f * mono[k + 1] + 0.0722f * mono[k]) / 255.f / a, 0.f, 1.f);
-                float t = std::clamp((l - lmin) / (lmax - lmin), 0.f, 1.f);  // 0 = parte mais escura do original
-                oa = a * (dark ? 0.30f + 0.70f * t : 1.f - 0.70f * t);
+        if (i == g_dragTrayIdx) {
+            ID2D1SolidColorBrush* db = nullptr;
+            rt->CreateSolidColorBrush(dark ? D2D1::ColorF(1, 1, 1, 0.24f) : D2D1::ColorF(0, 0, 0, 0.16f), &db);
+            if (db) {
+                float dcx = (bx.left + bx.right) * 0.5f, dcy = H * 0.5f, dsz = std::min(H - 6.f, 22.f); rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(dcx - dsz * 0.5f, dcy - dsz * 0.5f, dcx + dsz * 0.5f, dcy + dsz * 0.5f), 5, 5), db);
+                db->Release();
             }
-            oa *= dark ? 0.96f : 0.88f;
-            BYTE c = (BYTE)std::lround(ink * oa);
-            mono[k] = mono[k + 1] = mono[k + 2] = c;
-            mono[k + 3] = (BYTE)std::lround(oa * 255);
         }
+        std::vector<BYTE> mono = ResolveTrayPixels(t, px, dark, false);
         if (ID2D1Bitmap* bmp = ui::Bitmap(rt, px, px, mono)) {
             // no pixel inteiro (1:1 com o bitmap): fora da grade o bitmap era reamostrado e borrava/serrilhava
             float cxp = (bx.left + bx.right) / 2 * sc, cyp = H / 2 * sc;
@@ -1617,36 +2186,62 @@ void Click(D2D1_POINT_2F p, bool right) {
     case K_CC:
         if (!right) { central::Toggle(); break; }
         [[fallthrough]];  // botão direito: a lista dos ícones guardados (a setinha fica desligada, como no Mac)
-    case K_MORE: {  // lista dos ícones guardados: abrir, menu do app, mostrar na barra
+    case K_MORE: {  // lista dos ícones guardados: abrir, menu do app, mostrar na barra e personalizar ícone
         std::vector<ctxmenu::Item> items;
-        std::vector<int> idx;
+        const bool menuDark = ui::Dark() && !liquid::Leopard();
         for (int i = 0; i < (int)tray::icons.size(); i++) {
             auto& t = tray::icons[i];
             if (t.hidden || !t.icon || tray::IsPrivacy(t)) continue;
             std::wstring name = TrayKey(t);
             if (name.empty()) name = Tr(L"(sem nome)");
             ctxmenu::Item it = I(name, 0);
-            {   // o ícone do app na linha; os de uma cor só (brancos ou pretos) saem na cor do texto do menu
-                it.img = 32;
-                it.imgPx = IconPixels(t.icon, it.img);
-                auto& p = it.imgPx;
-                bool branco = true, preto = true;
-                for (size_t k = 0; k + 3 < p.size(); k += 4) {
-                    if (p[k + 3] < 128) continue;
-                    for (int c = 0; c < 3; c++) { branco &= p[k + c] >= p[k + 3] * 0.85f; preto &= p[k + c] <= p[k + 3] * 0.15f; }
-                }
-                if (branco || preto) {
-                    const bool claro = ui::Dark() && !liquid::Leopard();
-                    for (size_t k = 0; k + 3 < p.size(); k += 4) p[k] = p[k + 1] = p[k + 2] = claro ? p[k + 3] : 0;
-                }
-            }
-            it.sub = { I(Tr(L"Abrir"), 1000 + i * 4), I(Tr(L"Menu do App"), 1001 + i * 4), Sep(), I(Tr(L"Mostrar na barra de menus"), 1002 + i * 4, false, IsShown(t)) };
+            it.img = 32;
+            it.imgPx = ResolveTrayPixels(t, it.img, menuDark, true);
+            std::wstring key = TrayFileKey(t);
+            bool hasBuiltin = !BuiltinTraySvgPath(t).empty();
+            bool hasCustom = !CustomTrayIconPath(key).empty();
+            bool hasOverride = !GetTrayModeOverride(key).empty();
+            TrayVisual vis = EffectiveTrayVisual(t);
+            it.sub = {
+                I(Tr(L"Abrir"), 1000 + i * 8),
+                I(Tr(L"Menu do App"), 1001 + i * 8),
+                Sep(),
+                I(Tr(L"Mostrar na barra de menus"), 1002 + i * 8, false, IsShown(t)),
+                Sep(),
+            };
+            if (hasBuiltin)
+                it.sub.push_back(I(Tr(L"Usar Ícone Estilizado"), 1003 + i * 8, false, vis.kind == TV_STYLIZED));
+            it.sub.push_back(I(Tr(L"Alterar Ícone…"), 1004 + i * 8));
+            it.sub.push_back(I(Tr(L"Restaurar Ícone Padrão"), 1005 + i * 8, !(hasCustom || hasOverride)));
             items.push_back(it);
         }
         ShowAt(hit, items, [&](int id) {
-            int i = (id - 1000) / 4, op = (id - 1000) % 4;
+            if (id < 1000) return;
+            int i = (id - 1000) / 8, op = (id - 1000) % 8;
             if (i < 0 || i >= (int)tray::icons.size()) return;
-            if (op == 2) { SetShown(tray::icons[i], !IsShown(tray::icons[i])); return; }
+            auto& t = tray::icons[i];
+            std::wstring key = TrayFileKey(t);
+            std::wstring name = TrayKey(t);
+            if (name.empty()) name = Tr(L"(sem nome)");
+            if (op == 2) { SetShown(t, !IsShown(t)); return; }
+            if (op == 3) {
+                TrayVisual vis = EffectiveTrayVisual(t);
+                if (vis.kind == TV_STYLIZED) {
+                    SetTrayModeOverride(key, L"original");
+                } else {
+                    DeleteCustomTrayFiles(key);
+                    SetTrayModeOverride(key, L"minimal");
+                }
+                menubar::IconsChanged();
+                return;
+            }
+            if (op == 4) { ChooseTrayIcon(name, key); return; }
+            if (op == 5) {
+                DeleteCustomTrayFiles(key);
+                SetTrayModeOverride(key, L"");
+                menubar::IconsChanged();
+                return;
+            }
             tray::Click(i, op == 1 ? WM_RBUTTONUP : WM_LBUTTONUP, spt);
         });
         break;
@@ -1750,6 +2345,8 @@ void RenderIfChanged() {
     sig += std::to_wstring(rc.right) + L"x" + std::to_wstring(rc.bottom);
     for (HWND b : g_extras) { GetClientRect(b, &rc); sig += L"|" + std::to_wstring(rc.right) + L"x" + std::to_wstring(IsWindowVisible(b)); }
     sig += L"|" + std::to_wstring(g_vaoE) + L"-" + std::to_wstring(g_vaoD);
+    sig += L"|" + shell::Setting(L"barra_icone_estilo", L"minimal") + L"|" + shell::Setting(L"barra_icone_cinza", L"1")
+         + L"|" + shell::Setting(L"barra_icone_modos", L"") + L"|" + shell::Setting(L"barra_icones_ordem", L"") + L"|" + std::to_wstring(g_trayIconRev.load()) + L"|" + std::to_wstring(g_dragTrayIdx);
     if (sig == last) return;
     last = sig;
     RenderAll();
@@ -1872,13 +2469,79 @@ LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); HWND keep = g_cur; g_cur = h; Render(); g_cur = keep; return 0; }
     case WM_LBUTTONDOWN: case WM_RBUTTONUP: {
         float sc = ui::Scale(h);
+        D2D1_POINT_2F pt{ (short)LOWORD(l) / sc, (short)HIWORD(l) / sc };
         HWND keep = g_cur;
         g_cur = h;  // os menus abrem embaixo da barra clicada (no monitor dela)
-        Click({ (short)LOWORD(l) / sc, (short)HIWORD(l) / sc }, m == WM_RBUTTONUP);
+        if (m == WM_LBUTTONDOWN && CmdHeld()) {
+            for (const auto& t : g_hits) {
+                if (t.kind == K_TRAY && pt.x >= t.r.left && pt.x < t.r.right && pt.y >= t.r.top && pt.y < t.r.bottom) {
+                    g_dragTrayIdx = t.index;
+                    g_dragBar = h;
+                    g_dragStartX = pt.x;
+                    g_dragMoved = false;
+                    SetCapture(h);
+                    RenderAll();
+                    g_cur = keep;
+                    return 0;
+                }
+            }
+        }
+        Click(pt, m == WM_RBUTTONUP);
         g_cur = keep;
         return 0;
     }
+    case WM_LBUTTONUP:
+    case WM_CAPTURECHANGED: {
+        if (g_dragTrayIdx >= 0) {
+            if (m == WM_LBUTTONUP && GetCapture() == h) ReleaseCapture();
+            g_dragTrayIdx = -1;
+            g_dragBar = nullptr;
+            g_dragMoved = false;
+            RenderAll();
+            return 0;
+        }
+        return 0;
+    }
     case WM_MOUSEMOVE: {
+        if (g_dragTrayIdx >= 0 && h == g_dragBar) {
+            float sc = ui::Scale(h);
+            float px = (short)LOWORD(l) / sc;
+            if (std::abs(px - g_dragStartX) > 3.f) g_dragMoved = true;
+            HWND keep = g_cur;
+            g_cur = h;
+            int targetIdx = -1;
+            for (const auto& t : g_hits) {
+                if (t.kind != K_TRAY || t.index == g_dragTrayIdx) continue;
+                if (px >= t.r.left && px < t.r.right) { targetIdx = t.index; break; }
+            }
+            if (targetIdx >= 0 && g_dragTrayIdx < (int)tray::icons.size() && targetIdx < (int)tray::icons.size()) {
+                auto vis = OrderedVisibleTrayIndices();
+                auto itDrag = std::find(vis.begin(), vis.end(), g_dragTrayIdx);
+                auto itTgt = std::find(vis.begin(), vis.end(), targetIdx);
+                if (itDrag != vis.end() && itTgt != vis.end() && itDrag != itTgt) {
+                    int val = *itDrag;
+                    vis.erase(itDrag);
+                    itTgt = std::find(vis.begin(), vis.end(), targetIdx);
+                    // insert before or after target depending on drag direction
+                    if (px < (g_hits[0].r.left)) {}
+                    size_t posDrag = 0, posTgt = 0;
+                    auto orig = OrderedVisibleTrayIndices();
+                    for (size_t k = 0; k < orig.size(); k++) {
+                        if (orig[k] == g_dragTrayIdx) posDrag = k;
+                        if (orig[k] == targetIdx) posTgt = k;
+                    }
+                    if (posDrag < posTgt) vis.insert(itTgt + 1, val);
+                    else vis.insert(itTgt, val);
+                    std::vector<std::wstring> newOrder;
+                    for (int idx : vis) newOrder.push_back(TrayFileKey(tray::icons[idx]));
+                    SaveTrayOrder(newOrder);
+                    g_dragMoved = true;
+                    RenderAll();
+                }
+            }
+            g_cur = keep;
+            return 0;
+        }
         // issue #58: com um menu da barra aberto, passar o ponteiro por outro título abre o menu dele, como no Mac
         // (fecha o aberto e a barra recebe um clique no título novo depois que o laço do menu terminar)
         if (g_open < 0 || h != g_openBar || !ctxmenu::IsOpen() || g_open >= (int)g_hits.size()) return 0;
@@ -2264,4 +2927,10 @@ void menubar::Update() {
         g_titles = GenericTitles(a);
     }
     if (g_open < 0) RenderIfChanged();
+}
+
+void menubar::IconsChanged() {
+    g_fileIconCache.clear();
+    g_trayIconRev.fetch_add(1);
+    if (g_bar) RenderAll();
 }
