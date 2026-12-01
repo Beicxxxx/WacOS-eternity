@@ -2320,3 +2320,8 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - versao.txt = build-62 (senão o atualizador oferecia a release C++ por cima).
   - Backups em %LOCALAPPDATA%\WacOS-backups (C++, beta em Rust, .reg do Winlogon e do diálogo).
   DESFAZER: copiar WacOS-backups\WacOS-cpp-backup-2026-12-01 de volta para Programs\WacOS e importar os .reg do diálogo.
+
+[2026-12-01 17:18] Instalador em Rust: achar o --sair também no Shell em Rust (7086ead)
+  - setup main.rs has_helper: procurava "--desfazer-janelas" só em UTF-16 (C++); com o Shell em Rust não pedia o --sair e
+    a atualização falhava com "O WacOS não fechou". Testado no PC: instalou o 7086ead (Ilha nova 6f6b223) e reabriu.
+  DESFAZER: git revert 7086ead (ramo do Rust).
