@@ -9,7 +9,11 @@
 #   BETA-TEST: com a edição em Rust gerada (rust-teste\build-rust.ps1 -Zip), o WacOSTroca.exe vai no bin\ do pacote
 #   e o WacOS-Rust.zip sobe como asset da mesma release (o WacOSTroca --instalar baixa dela). -RustDist aponta a pasta
 #   dist da edição Rust (padrão: a do worktree do port).
-param([string]$Notas = '', [string]$RustDist = '')
+#   -SoRust (01/12/2026, o usuário decidiu publicar só a versão em Rust): compila a edição única
+#   (rust-teste\build-rust.ps1 -Unica -Versao build-N, mesma pasta Programs\WacOS e mesmo atualizador do C++) e o
+#   pacote leva os programas dela no lugar dos do C++ (a WacOSGancho.dll continua a do C++). Sem WacOS-Rust.zip e sem
+#   WacOSTroca: não há mais duas edições. O atualizador de quem tem o C++ baixa este zip e troca os programas no lugar.
+param([string]$Notas = '', [string]$RustDist = '', [switch]$SoRust)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -27,6 +31,21 @@ $sha = (git rev-parse HEAD).Trim()
 L "versão: $tag ($sha)"
 Set-Content -Encoding utf8 (Join-Path $root 'bin\versao.txt') @($tag, $sha, (Get-Date -Format 'yyyy-MM-dd HH:mm'))
 
+$binPacote = ''
+$rustZip = $null
+if ($SoRust) {
+    $rt = Join-Path $root '.claude\worktrees\rust-port-teste-23da8b\rust-teste'
+    if (-not (Test-Path (Join-Path $rt 'build-rust.ps1'))) { L 'ERRO: worktree do Rust não encontrado'; exit 1 }
+    L "edição única em Rust: compilando ($tag)..."
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $rt 'build-rust.ps1') -Unica -Versao $tag *>&1 | ForEach-Object { L "$_" }
+    if ($LASTEXITCODE -ne 0) { L 'ERRO: o build-rust.ps1 -Unica falhou'; exit 1 }
+    $binPacote = Join-Path $rt 'dist\WacOS-Unica\bin'
+    if (-not (Test-Path (Join-Path $binPacote 'WacOSShell.exe'))) { L 'ERRO: a edição única não gerou o WacOSShell.exe'; exit 1 }
+    # a versão que o atualizador compara: a da release, com o commit do Rust
+    $rsha = (git -C $rt rev-parse HEAD).Trim()
+    Set-Content -Encoding utf8 (Join-Path $binPacote 'versao.txt') @($tag, $rsha, (Get-Date -Format 'yyyy-MM-dd HH:mm'))
+    Remove-Item (Join-Path $root 'bin\WacOSTroca.exe') -ErrorAction SilentlyContinue
+} else {
 # BETA-TEST: o trocador entra no pacote do C++ e o zip da edição Rust vai junto na release
 if (-not $RustDist) {
     foreach ($c in @((Join-Path $root 'rust-teste\dist'), (Join-Path $root '.claude\worktrees\rust-port-teste-23da8b\rust-teste\dist'))) {
@@ -40,8 +59,11 @@ if ($RustDist -and (Test-Path (Join-Path $RustDist 'WacOS-Rust.zip'))) {
     if (Test-Path $troca) { Copy-Item $troca (Join-Path $root 'bin\WacOSTroca.exe') -Force; L "beta: WacOSTroca.exe copiado para bin" }
     else { L 'AVISO: WacOSTroca.exe não encontrado; o BETA-TEST não vai funcionar nesta build' }
 } else { L 'AVISO: WacOS-Rust.zip não encontrado; a release sai sem a edição em Rust (BETA-TEST)' }
+}
 
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'empacotar.ps1') -SemSistema -SemAjustes *>&1 | ForEach-Object { L "$_" }
+$empArgs = @('-SemSistema', '-SemAjustes')
+if ($binPacote) { $empArgs += @('-Bin', $binPacote) }
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'empacotar.ps1') @empArgs *>&1 | ForEach-Object { L "$_" }
 if ($LASTEXITCODE -ne 0) { L 'ERRO: o empacotar.ps1 falhou'; exit 1 }  # senão subia o zip mais recente, de outra rodada
 $zip = Get-ChildItem (Join-Path $root 'dist') -Filter 'WacOS-*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $zip) { L 'ERRO: o pacote não foi gerado'; exit 1 }

@@ -5,10 +5,13 @@
 # -SemSistema: sem o que mexe no próprio Windows (janela de Abrir/Salvar do Mac injetada nos programas e ícones
 # do sistema trocados no registro); o resto (apps, Dock, Finder, fontes, cursor opcional) continua
 # -Atualizacao (GitHub Actions): pacote só de atualização: sem fontes, cursor e ajustes deste PC; -Zip escolhe o nome
-param([switch]$SemAjustes, [switch]$SemSistema, [switch]$Atualizacao, [string]$Zip = '')
+# -Bin: os programas vêm de outra pasta (edição única em Rust: rust-teste\dist\WacOS-Unica\bin, do publicar.ps1
+# -SoRust); o resto (ícones do sistema, ícones, sons, fontes, cursor, scripts) continua vindo daqui
+param([switch]$SemAjustes, [switch]$SemSistema, [switch]$Atualizacao, [string]$Zip = '', [string]$Bin = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$bin  = Join-Path $root 'bin'
+$binCpp = Join-Path $root 'bin'
+$bin  = if ($Bin) { $Bin } else { $binCpp }
 $data = Get-Date -Format 'yyyy-MM-dd'
 $pkg  = Join-Path $root "dist\WacOS"
 $zip  = if ($Zip) { $Zip } else { Join-Path $root "dist\WacOS-$data.zip" }
@@ -36,7 +39,7 @@ New-Item -ItemType Directory -Force "$pkg\tools" | Out-Null
 foreach ($s in 'icones-sistema.ps1', 'icones-sistema-extra.ps1', 'dialogo-desligar.ps1', 'musica-registrar.ps1', 'quicktime-registrar.ps1', 'atualizar-github.ps1', 'baixar-apple.ps1') { Copy-Item "$PSScriptRoot\$s" "$pkg\tools\$s" }
 if (-not $SemSistema) {
     New-Item -ItemType Directory -Force "$pkg\bin\icones-sistema" | Out-Null
-    Get-ChildItem "$bin\icones-sistema" -File | Where-Object { $_.Extension -in '.ico', '.ps1' } | Copy-Item -Destination "$pkg\bin\icones-sistema"
+    Get-ChildItem "$binCpp\icones-sistema" -File | Where-Object { $_.Extension -in '.ico', '.ps1' } | Copy-Item -Destination "$pkg\bin\icones-sistema"
     Copy-Item "$PSScriptRoot\dialogo-ligar.ps1" "$pkg\tools\dialogo-ligar.ps1"
 }
 

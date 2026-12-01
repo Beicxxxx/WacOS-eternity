@@ -2272,3 +2272,14 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   Compilado (C++). Finder e Pré-Visualização instalados no PC (backup em Programs\WacOS\backup-2026-12-01-1525); o
   WacOSShell.exe do PC é o do ramo da Ilha com IA e não foi trocado. Não testado na tela (cliques e impressora).
   DESFAZER: git revert 433d3c4 (e 3f02091 no Rust).
+
+[2026-12-01 17:00] Preparação para publicar só a edição em Rust (pedido do usuário, repassado pela sessão da Ilha)
+  - Conferido: o Rust tem todos os commits do C++ desde 27/11 (fixes, PRs, Ilha) e todas as traduções.
+  - Rust 7c18094: pânico do WacOSShell grava bin\panico.log (mensagem, thread, versão, base do exe, pilha) antes do
+    abort; era o 0xc0000409 sem nada no log (#440).
+  - Rust (commit seguinte): comum::edicao com WACOS_EDICAO_UNICA = identidade da instalação normal (Programs\WacOS,
+    tarefa WacOS, ProgIDs Sequoia*, atualiza pelo GitHub); build-rust.ps1 -Unica (target-unica, dist\WacOS-Unica, sem
+    WacOSTroca); Ajustes sem o "Usar a edição em Rust" na única.
+  - tools\empacotar.ps1 -Bin <pasta> (programas de outra pasta) e tools\publicar.ps1 -SoRust (compila a única com a
+    versão da release e empacota os programas dela; sem WacOS-Rust.zip). Nada publicado; só conferida a sintaxe.
+  DESFAZER: git revert do commit dos scripts (e dos dois do Rust).
