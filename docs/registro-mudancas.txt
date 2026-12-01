@@ -2333,3 +2333,13 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - #472 dock.rs: app com todas as janelas minimizadas: o clique no ícone traz a janela pelo gênio da miniatura.
   - #477 Música: o aleatório vale na hora (embaralha a fila em volta da música atual; desligado volta a ordem).
   Instalado no PC às 20:06 (edição única). Não testado na tela. DESFAZER: git revert 5768849 (ramo do Rust).
+
+[2026-12-01 20:20] AuthUX (tela de bloqueio do Mac) como EXPERIMENTAL na build-63
+  - Ajustes > Experimental > "Tela de bloqueio e de login do Mac (AuthUX)", desligada por padrão (Rust 336f5b8,
+    28450fe, 718fe77): dois avisos antes de ativar (riscos, Windows 11 24H2/25H2, BitLocker) e as saídas sempre
+    escritas (Ctrl+Alt+Shift+W duas vezes, 10 min, Menu Iniciar > AuthUX, restaurar.cmd no WinRE). Liga = instalar.ps1
+    como administrador; desliga = desinstalar.ps1. Só aparece com toolsuthux no pacote.
+  - tools\empacotar.ps1 leva Documents\AuthUX\dist-wacos (AuthUX 78bde37, GPL-3.0) para toolsuthux (7617279).
+  - Instalado no PC (718fe77, com toolsuthux); o AuthUX que já estava no PC não foi mexido.
+  - Antes de publicar: a GPL exige oferecer o código-fonte da DLL (o ramo mac-logon só existe local).
+  DESFAZER: git revert 718fe77 28450fe 336f5b8 (Rust) e 7617279 (main).
