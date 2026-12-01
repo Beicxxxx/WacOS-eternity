@@ -2233,3 +2233,11 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - #362 context_menu.cpp/ctxmenu.rs: menu da barra de menus não anda de lado para fugir do Dock à esquerda.
   Compilado (C++ e Rust) e instalado no PC. Não testado com jogo nem com o Chrome de dois perfis.
   DESFAZER: git revert b2cc42d 859cf20 65d0046 (e 61de7e9 no Rust).
+
+[2026-12-01 10:15] Issues #369 e #378 (C++ 64ccdd4, Rust c884b35)
+  - #369 janelas.cpp/janelas.rs: sldworks.exe fora da DLL das janelas (o PropertyManager não aparecia).
+  - #369 Rust ajustes/main.rs: rolagem no ritmo da tela (thread com DwmFlush + relógio fino), como o C++ já fazia.
+  - #378 macjanela.cpp/mj5.rs: janela sem barra de título que maximiza fica com o monitor inteiro (não a área de
+    trabalho); jogos.h/jogos.rs: SDL2.dll e SDL3.dll ao lado do .exe contam como jogo (Blender e Deluge têm em subpasta).
+  Compilado (build.cmd e build.cmd janelas; Rust) e instalado no PC. Não testado no SolidWorks nem no issn_pc.
+  DESFAZER: git revert 64ccdd4 (e c884b35 no Rust).
