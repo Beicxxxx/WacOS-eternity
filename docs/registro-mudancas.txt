@@ -2283,3 +2283,17 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - tools\empacotar.ps1 -Bin <pasta> (programas de outra pasta) e tools\publicar.ps1 -SoRust (compila a única com a
     versão da release e empacota os programas dela; sem WacOS-Rust.zip). Nada publicado; só conferida a sintaxe.
   DESFAZER: git revert do commit dos scripts (e dos dois do Rust).
+
+[2026-12-01 16:20] Features #469 #467 #454 #450, só no Rust (07f030f; o usuário: "continue no rust")
+  - #469 dock.rs: pasta solta num lugar vazio do Dock (ou na divisória, Downloads, minimizadas) fica fixada;
+    Finder > menu da pasta > Adicionar ao Dock (comum::novoarq::fixar_no_dock grava dock-pastas.txt e manda
+    ShellDockPastas; principal.rs relê).
+  - #467 previa.rs (novo): dock_previa=1 (padrão desligado; Ajustes > Mesa e Dock): ponteiro parado ~0,6 s num app
+    aberto mostra miniaturas DWM das janelas; clique traz a janela.
+  - #454 comum/novoarq.rs (novo): Novo Arquivo › na mesa e no fundo da pasta do Finder, com os tipos ShellNew do
+    registro (NullFile/Data/FileName) e o Documento de Texto sempre; lista lida numa thread ao abrir. Teste do módulo
+    passou (cria "Text Document.txt" e "... 2.txt").
+  - #450 Finder escolher.rs/main.rs: no painel Salvar/Abrir, Ctrl+Shift+G/Ctrl+L e Ctrl+V/Enter com caminho funcionam
+    com o campo do nome no foco; "pasta\nome" salva lá.
+  Compilado (release do Shell, Finder e Ajustes); não instalado (o PC está no teste do Deskift/Rust de outras
+  sessões) e não testado na tela. DESFAZER: git revert 07f030f (no ramo do Rust).
