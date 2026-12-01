@@ -2297,3 +2297,18 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
     com o campo do nome no foco; "pasta\nome" salva lá.
   Compilado (release do Shell, Finder e Ajustes); não instalado (o PC está no teste do Deskift/Rust de outras
   sessões) e não testado na tela. DESFAZER: git revert 07f030f (no ramo do Rust).
+
+[2026-12-01 16:50] Issues no Rust (f03b09c; regra: daqui em diante só Rust, C++ descontinuado)
+  - #436 mesa.rs: os ícones da mesa do Explorador ficam escondidos com a mesa do WacOS (Visão de Tarefas do Windows).
+  - #423 janelas.rs: NVIDIA App e Painel NVIDIA fora da DLL das janelas.
+  - #400 backdrop.rs: sem transparência do Windows, o fundo das janelas sem Liquid Glass fica cinza (era preto).
+  - #444 Dock: tamanho do indicador (dock_indicador_tamanho normal/grande) nos Ajustes.
+  - #445/#443 Finder: espaço livre com uma casa decimal; Este Computador mostra o espaço do disco no rodapé.
+  - #447 menubar.rs: "Encerrar" para os apps da bandeja na lista do ».
+  - #453 mesa.rs: Monitor de Atividade no menu da mesa.
+  - #452 Ajustes: "Manter as janelas entre a barra de menus e o Dock" (limitar_janelas), vale na hora.
+  - #439 cantos.rs: nenhum canto ativo por padrão (era a Nota Rápida no inferior direito).
+  - #442 setup: Pré-Visualização registrada para imagens e PDF no Abrir com.
+  - #468 ilha.rs: fundo de vidro opcional (ilha_vidro), versão enxuta (sem as orelhas do entalhe).
+  Instalado no PC (Programs\WacOS-Rust, backup em WacOS-Rust-backup-2026-12-01-1648). Não testado na tela.
+  DESFAZER: git revert f03b09c (ramo do Rust) e reinstalar o backup.
