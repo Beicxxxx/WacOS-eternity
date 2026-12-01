@@ -254,6 +254,13 @@ Medido no PC do autor (i9-14900K, RTX 3070 Ti, 3440×1440 a 174 Hz). Em repouso,
 
 Em notebooks com duas GPUs, configure `WacOSShell.exe` como **Alto desempenho** em Configurações do Windows > Sistema > Tela > Gráficos. Se as animações ainda apresentarem travamentos, Ajustes do Sistema > Aparência > Transparência e Efeitos > **Reduzir transparência** desativa o desfoque do Liquid Glass, o efeito mais pesado.
 
+## Contribuindo
+
+Pull requests são bem-vindos, mas a lista de contribuidores é para quem realmente constrói o WacOS: você aparece como
+contribuidor a partir de **pelo menos 10 commits aceitos com alterações significativas** (recursos, correções de bugs,
+portes). Mudanças pequenas e pontuais (erro de digitação, um texto, um ajuste no README) podem entrar num commit meu,
+sem crédito de coautor. Veja o [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licença
 
 **O WacOS disponibiliza seu código-fonte, mas não é um projeto de código aberto.** Copyright (c) 2026 renzyxx, todos os direitos reservados.

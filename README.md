@@ -348,6 +348,13 @@ On laptops with two GPUs, set `WacOSShell.exe` to **High performance** in Window
 Graphics. If animations still stutter, System Settings > Appearance > Transparency & Effects > **Reduce transparency**
 turns off the Liquid Glass blur, the heaviest effect.
 
+## Contributing
+
+Pull requests are welcome, but the contributors list is kept for people who really build WacOS: you show up as a
+contributor once you have **at least 10 merged commits with meaningful changes** (features, bug fixes, ports). Small
+one-off changes (typos, a single string, a README tweak) may be merged into a commit of mine instead, without
+co-author credit. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 **WacOS is source-available, not open source.** Copyright (c) 2026 renzyxx, all rights reserved.
