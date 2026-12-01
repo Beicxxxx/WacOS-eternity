@@ -7,7 +7,9 @@
 # -Atualizacao (GitHub Actions): pacote só de atualização: sem fontes, cursor e ajustes deste PC; -Zip escolhe o nome
 # -Bin: os programas vêm de outra pasta (edição única em Rust: rust-teste\dist\WacOS-Unica\bin, do publicar.ps1
 # -SoRust); o resto (ícones do sistema, ícones, sons, fontes, cursor, scripts) continua vindo daqui
-param([switch]$SemAjustes, [switch]$SemSistema, [switch]$Atualizacao, [string]$Zip = '', [string]$Bin = '')
+# -AuthUX: a pasta pronta da tela de bloqueio do Mac (EXPERIMENTAL, build-63): vai em tools\authux e os Ajustes
+# (Experimental) só mostram a opção quando ela existe. Padrão: Documents\AuthUX\dist-wacos, se existir.
+param([switch]$SemAjustes, [switch]$SemSistema, [switch]$Atualizacao, [string]$Zip = '', [string]$Bin = '', [string]$AuthUX = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $binCpp = Join-Path $root 'bin'
@@ -30,6 +32,14 @@ if (Test-Path "$bin\WacOSTroca.exe") { $progs += 'WacOSTroca.exe' }  # BETA-TEST
 foreach ($p in $progs) {
     if (Test-Path "$bin\$p") { Copy-Item "$bin\$p" "$pkg\bin\$p" } else { Write-Host "faltando: bin\$p" }
 }
+
+# a tela de bloqueio do Mac (AuthUX), experimental: os scripts dela instalam e desinstalam com administrador
+if (-not $AuthUX) { $AuthUX = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'AuthUX\dist-wacos' }
+if (Test-Path (Join-Path $AuthUX 'instalar.ps1')) {
+    New-Item -ItemType Directory -Force "$pkg\tools\authux" | Out-Null
+    Copy-Item "$AuthUX\*" "$pkg\tools\authux\" -Recurse -Force
+    Write-Host "AuthUX (experimental): $AuthUX -> tools\authux"
+} else { Write-Host 'sem o AuthUX (pasta dist-wacos não encontrada): a opção não aparece nos Ajustes' }
 
 # extras opcionais do instalador: ícones do Mac no próprio Windows e janela de Abrir/Salvar do Mac
 # (os scripts acham as coisas pela pasta de cima: <instalação>\bin\icones-sistema e <instalação>\docs)
