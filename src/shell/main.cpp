@@ -286,7 +286,11 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
                     return 1;
                 }
                 return CallNextHookEx(g_kbHook, code, w, l);
-            } else if (g_seletorMac && k->vkCode == VK_TAB && down && !g_winDown && GetAsyncKeyState(VK_MENU) < 0 && GetAsyncKeyState(VK_CONTROL) >= 0) {
+            } else if (g_seletorMac && k->vkCode == VK_TAB && down && !g_winDown && GetAsyncKeyState(VK_MENU) < 0 && GetAsyncKeyState(VK_CONTROL) >= 0 &&
+                       (g_altTab || !jogo::NaFrente())) {
+                // issue #360: com um jogo na frente (modo jogo), o Alt+Tab fica com o Windows, que sabe tirar o jogo da tela
+                // cheia (sem borda ou exclusiva). O seletor do Shell aparecia atrás do jogo ou não levava a outra janela
+                // para a frente, e só funcionava depois de algumas tentativas
                 // Alt+Tab: o seletor de apps do Mac no lugar do Alternar Tarefas do Windows. A tecla "muda"
                 // (0xE8) evita que o app da frente veja um Alt sozinho ao soltar e abra o menu dele
                 if (!g_altTab) { Inject(0xE8, false); Inject(0xE8, true); }
@@ -1389,7 +1393,13 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             Changed();
             if ((w & 0x7FFF) == HSHELL_REDRAW && (w & 0x8000)) {  // HSHELL_FLASH: app pedindo atenção
                 apps::Refresh();
-                if (App* a = apps::OfWindow((HWND)l)) { a->attentionAt = GetTickCount(); dock::Update(); }
+                // issue #361: o pulo segue "Pular quando chega uma notificação" (pulo_notificacao) e vale uma vez por
+                // pedido. O app que pisca repete o HSHELL_FLASH várias vezes por segundo até ir para a frente; cada um
+                // recomeçava o pulo, e enquanto pula a faixa inteira do Dock fica com o mouse (não clicava atrás dela)
+                if (App* a = apps::OfWindow((HWND)l))
+                    if (shell::Setting(L"pulo_notificacao", L"1") == L"1" && (!a->attentionAt || GetTickCount() - a->attentionAt > 30000)) {
+                        a->attentionAt = GetTickCount(); dock::Update();
+                    }
             }
             break;
         case HSHELL_GETMINRECT: {  // para onde a janela encolhe ao minimizar: o Dock, antes da Lixeira

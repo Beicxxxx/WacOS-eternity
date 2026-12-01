@@ -227,3 +227,8 @@ void jogo::SoltarPosicao(WINEVENTPROC fn) {
 }
 bool jogo::Ativo() { return g_on; }
 bool jogo::VidroPausado() { return g_on && g_frente; }
+bool jogo::NaFrente() {
+    DWORD pid = 0;
+    if (!g_on || !GetWindowThreadProcessId(GetForegroundWindow(), &pid)) return false;
+    return pid == g_pid;
+}

@@ -811,6 +811,7 @@ void Reload();            // ajustes mudaram
 void Foreground(HWND h);  // a janela da frente mudou
 bool Ativo();
 bool VidroPausado();      // jogo aberto E na frente: só então o vidro real sai (issue #160)
+bool NaFrente();          // a janela da frente agora é do jogo detectado (issue #360: o Alt+Tab vai ao Windows)
 // gancho de EVENT_OBJECT_LOCATIONCHANGE que sai durante o modo jogo (cada movimento do cursor chegava ao Shell)
 void GanchoPosicao(WINEVENTPROC fn, DWORD flags);
 void SoltarPosicao(WINEVENTPROC fn);
