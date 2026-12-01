@@ -372,7 +372,7 @@ in `docs/windhawk/bloqueio-sequoia/` is derived from GPL-3.0 code and keeps that
 
 **Mac lock screen (experimental, `tools\authux`):** built on [AuthUX](https://github.com/world-windows-federation/AuthUX)
 by the World Windows Federation and its contributors (wiktorwiktor12, Amrsatrio, rounk-ctrl, AM_Erizur, aubymori,
-CatmanFan, LuisYeah1234-hub, Isabella Lulamoon), itself based on the
+CatmanFan, LuisYeah1234-hub, Isabella Lulamoon, __haeppy), itself based on the
 [ConsoleLogon](https://github.com/world-windows-federation/ConsoleLogon) decompilation. It is a separate program under
 **GPL-3.0**, not covered by the WacOS license; its source code (with the Mac-style changes) is attached to each release
 that includes it. Thank you to everyone who made it possible.
