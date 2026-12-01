@@ -2325,3 +2325,11 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - setup main.rs has_helper: procurava "--desfazer-janelas" só em UTF-16 (C++); com o Shell em Rust não pedia o --sair e
     a atualização falhava com "O WacOS não fechou". Testado no PC: instalou o 7086ead (Ilha nova 6f6b223) e reabriu.
   DESFAZER: git revert 7086ead (ramo do Rust).
+
+[2026-12-01 20:07] Issues #474 #478 #472 #477 no Rust (5768849), antes da build-63
+  - #474 principal.rs: Alt+Tab entregue ao Windows sobre um jogo fica com o Windows até soltar o Alt (abriam os dois).
+  - #478 Finder abrircom.rs (novo): Abrir Com › Sempre Abrir Com, guardado pelo WacOS por extensão
+    (%APPDATA%\Shell\abrir-com.txt) e usado no duplo clique; "Padrão do Windows" desfaz.
+  - #472 dock.rs: app com todas as janelas minimizadas: o clique no ícone traz a janela pelo gênio da miniatura.
+  - #477 Música: o aleatório vale na hora (embaralha a fila em volta da música atual; desligado volta a ordem).
+  Instalado no PC às 20:06 (edição única). Não testado na tela. DESFAZER: git revert 5768849 (ramo do Rust).
