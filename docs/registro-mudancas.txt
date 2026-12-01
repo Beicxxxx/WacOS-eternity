@@ -2250,3 +2250,8 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - #322 janelas.cpp/janelas.rs: outlook.exe fora da DLL das janelas.
   - #193 ajustes main.cpp/main.rs: com ocultar_windows=1 a conta diz só "Conta".
   Compilado e instalado no PC. Não testado com SideDesk nem Outlook. DESFAZER: git revert 868d364 (e d7d5314 no Rust).
+
+[2026-12-01 12:00] Issue #387: escolher vários arquivos pelo GetOpenFileName (C++ e Rust)
+  - dialogo.cpp/dialogo lib.rs: depois do Finder, o diálogo de dentro recebe a pasta e, com vários arquivos, os nomes
+    entre aspas ("a.png" "b.png"). Quem lê pelo comdlg32 (webmail, WhatsApp) ficava só com o 1º. DialogoMac.dll
+    trocada no PC (o registro aponta para bin do repositório). Não testado com WhatsApp. DESFAZER: git revert do commit.
