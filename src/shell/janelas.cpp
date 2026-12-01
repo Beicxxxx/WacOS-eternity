@@ -43,6 +43,9 @@ const wchar_t* EXCLUDED_EXE[] = {
     L"adobe premiere pro.exe", L"vlc.exe", L"geforcenow.exe",
     // PeaZip (issue #281, Lazarus/LCL): fechava com a barra do Mac; o usuário tinha de sair do WacOS para usar
     L"peazip.exe", L"pea.exe",
+    // SolidWorks (issue #369): com a DLL, o painel de propriedades da esquerda (PropertyManager) não aparecia ao usar uma
+    // ferramenta; a árvore ficava no lugar dele
+    L"sldworks.exe",
     L"explorer.exe", L"dwm.exe", L"shell.exe", L"arquivos.exe", L"ajustes.exe", L"monitoratividade.exe", L"terminal.exe", L"calculadora.exe", L"notas.exe",
     L"wacosshell.exe", L"wacosfinder.exe", L"wacossettings.exe", L"wacosactivitymonitor.exe", L"wacosterminal.exe", L"wacoscalculator.exe", L"wacosnotes.exe", L"wacoswindow32host.exe", L"searchhost.exe", L"startmenuexperiencehost.exe",
     L"snippingtool.exe", L"screenclippinghost.exe",  // Ferramenta de Captura (gravação de tela parava: prints do Discord, 19/11/2026)

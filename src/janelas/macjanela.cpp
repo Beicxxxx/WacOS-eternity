@@ -2742,6 +2742,9 @@ LRESULT CALLBACK OwnerProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_P
         // menus e do Dock). Maximizado = área de trabalho, com a borda de redimensionar para fora, como sempre.
         LRESULT r = DefSubclassProc(h, m, w, l);
         if (in->custom) return r;
+        // issue #378: jogo/emulador que tira a barra de título e maximiza para a tela cheia sem borda: fica com o
+        // monitor inteiro, como no Windows (limitado à área de trabalho, não chegava à tela cheia)
+        if ((GetWindowLongW(h, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) return r;
         auto* mm = (MINMAXINFO*)l;
         MONITORINFO mi{ sizeof(mi) };
         if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) {
