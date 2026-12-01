@@ -383,6 +383,7 @@ void Toggle();
 bool IsOpen();
 void OpenMode(int mode);  // Tahoe: abre direto num modo (1 Aplicativos = o "Apps" do Dock, 2 Arquivos, 3 Ações); de novo fecha
 void Rescan();            // relê a lista de apps (um programa foi instalado ou removido)
+void IconsChanged();      // ícone próprio mudou: os ícones dos apps são lidos de novo (#397)
 void ClickedDesktop();    // clique na mesa (gancho do revelar.cpp, outra thread): aberto, fecha
 RECT Lugar();             // onde o painel abre agora (px): a Siri abre alinhada a ele
 float LarguraCampo();     // a largura do campo de busca (DIP) no tema atual

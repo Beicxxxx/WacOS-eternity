@@ -2255,3 +2255,20 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - dialogo.cpp/dialogo lib.rs: depois do Finder, o diálogo de dentro recebe a pasta e, com vários arquivos, os nomes
     entre aspas ("a.png" "b.png"). Quem lê pelo comdlg32 (webmail, WhatsApp) ficava só com o 1º. DialogoMac.dll
     trocada no PC (o registro aponta para bin do repositório). Não testado com WhatsApp. DESFAZER: git revert do commit.
+
+[2026-12-01 15:30] Issues #441 #451 #449 #421 #463 #455 #404 #448 #397 (C++ e Rust)
+  - #441 #451 alertas.cpp/alertas.rs: os títulos e as perguntas das confirmações (apagar, substituir) vêm do shell32 e do
+    comdlg32 no idioma do Windows (IDs 16792.. e 435/257); antes só inglês e português, e no Windows em espanhol a caixa
+    ficava a do Windows com a barra do Mac.
+  - #449 genio.cpp/genio.rs: o MinAnimate salvo (registro) vale ao abrir; um Shell fechado à força deixava a animação de
+    minimizar do Windows desligada até sair da conta, mesmo com o gênio desligado.
+  - #404 #448 genio + main.cpp/principal.rs: ligar/desligar o efeito gênio no Ajustes vale na hora (antes só reiniciando).
+  - #421 apps.cpp/apps.rs: o AUMID guardado da janela vale 3 s (o LibreOffice troca o AUMID da mesma janela entre Writer,
+    Calc e Impress; o Impress ficava no ícone do Writer).
+  - #463 Finder main.cpp / vistas.rs+pasta.rs: Lixeira, etiquetas e Este Computador entram no Voltar/Avançar.
+  - #455 Pré-Visualização main.cpp/main.rs: Imprimir pelo próprio app (PrintDlgEx, páginas do PDF a até 300 ppp); o verbo
+    "print" do Windows não fazia nada quando o leitor de PDF padrão não tem esse verbo.
+  - #397 spotlight.cpp/spotlight.rs: o "Apps" do Tahoe/Golden Gate solta os ícones dos apps quando um ícone próprio muda.
+  Compilado (C++). Finder e Pré-Visualização instalados no PC (backup em Programs\WacOS\backup-2026-12-01-1525); o
+  WacOSShell.exe do PC é o do ramo da Ilha com IA e não foi trocado. Não testado na tela (cliques e impressora).
+  DESFAZER: git revert do commit (e o do Rust).

@@ -1333,6 +1333,15 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (lastTheme < 0) lastTheme = themeNow();
         LoadSettings();
         ilha::Reload();
+        {   // efeito gênio ligado/desligado no Ajustes: vale na hora (antes só depois de reiniciar o Shell, #404 #448)
+            static std::wstring lastGenio = L"?";
+            std::wstring genioAgora = shell::Setting(L"genio", L"1");
+            if (lastGenio != L"?" && genioAgora != lastGenio) {
+                if (genioAgora == L"1") genio::Create(GetModuleHandleW(nullptr)); else genio::Stop();
+                Log(L"gênio: %ls pelo Ajustes", genioAgora == L"1" ? L"ligado" : L"desligado");
+            }
+            lastGenio = genioAgora;
+        }
         {   // barra_todos_monitores mudou: cria ou tira as barras dos monitores secundários (e a área de trabalho deles)
             static std::wstring lastAll = L"?";
             std::wstring all = shell::Setting(L"barra_todos_monitores", L"1");
