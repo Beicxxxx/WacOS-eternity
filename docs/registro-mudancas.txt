@@ -2223,3 +2223,13 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
     com tipo sem extensão única. O Ableton manda SetDefaultExtension("alp") até ao exportar WAV: saía "Nome.alp" e o
     Ableton somava .wav. "Nome.alp" com o tipo WAV vira "Nome.wav". Instalado no PC (Finder e a reserva nova).
   DESFAZER: git revert do commit.
+
+[2026-12-01 09:30] Issues #368 #361 #360 #362 (C++ b2cc42d 859cf20 65d0046, Rust 61de7e9). PRs novos NÃO mesclados (pedido do dono)
+  - #368 apps.cpp/apps.rs: o "Google Profile.ico" (PR #355) só vale com dois perfis do Chrome ou mais no Dock; com um
+    só volta o ícone do tema. Ao mudar de um para dois perfis (ou o contrário) os ícones do Chrome são relidos.
+  - #361 main.cpp/principal.rs: o pulo de atenção (HSHELL_FLASH) segue "Pular quando chega uma notificação" e vale uma
+    vez a cada 30 s por app. O app piscando recomeçava o pulo sem parar e a faixa do Dock segurava os cliques.
+  - #360 main.cpp/principal.rs + jogo::NaFrente: com um jogo detectado na frente, o Alt+Tab vai para o do Windows.
+  - #362 context_menu.cpp/ctxmenu.rs: menu da barra de menus não anda de lado para fugir do Dock à esquerda.
+  Compilado (C++ e Rust) e instalado no PC. Não testado com jogo nem com o Chrome de dois perfis.
+  DESFAZER: git revert b2cc42d 859cf20 65d0046 (e 61de7e9 no Rust).
