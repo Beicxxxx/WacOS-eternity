@@ -2312,3 +2312,11 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - #468 ilha.rs: fundo de vidro opcional (ilha_vidro), versão enxuta (sem as orelhas do entalhe).
   Instalado no PC (Programs\WacOS-Rust, backup em WacOS-Rust-backup-2026-12-01-1648). Não testado na tela.
   DESFAZER: git revert f03b09c (ramo do Rust) e reinstalar o backup.
+
+[2026-12-01 16:57] PC só com o Rust (pedido do usuário: "deixe somente rust")
+  - Instalada a edição única (build-rust.ps1 -Unica, f03b09c) em Programs\WacOS pelo WacOSSetup --teste instalar; a
+    tarefa WacOS abre o WacOSShell do Rust direto; sem o vigia do beta e sem volta para o C++ (beta.txt edicao=unica).
+  - WacOSTroca --desinstalar tirou os registros do beta; DialogoMac (64/32) aponta para Programs\WacOSin.
+  - versao.txt = build-62 (senão o atualizador oferecia a release C++ por cima).
+  - Backups em %LOCALAPPDATA%\WacOS-backups (C++, beta em Rust, .reg do Winlogon e do diálogo).
+  DESFAZER: copiar WacOS-backups\WacOS-cpp-backup-2026-12-01 de volta para Programs\WacOS e importar os .reg do diálogo.
