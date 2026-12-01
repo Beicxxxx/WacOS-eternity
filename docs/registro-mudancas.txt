@@ -2241,3 +2241,12 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
     trabalho); jogos.h/jogos.rs: SDL2.dll e SDL3.dll ao lado do .exe contam como jogo (Blender e Deluge têm em subpasta).
   Compilado (build.cmd e build.cmd janelas; Rust) e instalado no PC. Não testado no SolidWorks nem no issn_pc.
   DESFAZER: git revert 64ccdd4 (e c884b35 no Rust).
+
+[2026-12-01 11:30] Issues #381 #384 #322 #193 (C++ 868d364, Rust d7d5314)
+  - #381 central.cpp/som.cpp/som.rs: o volume só manda SetMute quando o mudo muda e no máximo a cada 16 ms (SetMute a
+    cada passo do arrasto reiniciava o som em alguns drivers/APO: "Audio Renderer error", serviço de áudio parado).
+  - #384 tray.cpp/tray.rs + WorkAreaFor: anota as AppBar (SHAppBarMessage, WM_COPYDATA dwData 0: ABM_SETPOS/REMOVE)
+    e deixa a borda delas fora da área de trabalho (SideDesk). Conta impossível (<200 px): volta ao cálculo antigo.
+  - #322 janelas.cpp/janelas.rs: outlook.exe fora da DLL das janelas.
+  - #193 ajustes main.cpp/main.rs: com ocultar_windows=1 a conta diz só "Conta".
+  Compilado e instalado no PC. Não testado com SideDesk nem Outlook. DESFAZER: git revert 868d364 (e d7d5314 no Rust).
