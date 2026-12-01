@@ -2271,4 +2271,4 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - #397 spotlight.cpp/spotlight.rs: o "Apps" do Tahoe/Golden Gate solta os ícones dos apps quando um ícone próprio muda.
   Compilado (C++). Finder e Pré-Visualização instalados no PC (backup em Programs\WacOS\backup-2026-12-01-1525); o
   WacOSShell.exe do PC é o do ramo da Ilha com IA e não foi trocado. Não testado na tela (cliques e impressora).
-  DESFAZER: git revert do commit (e o do Rust).
+  DESFAZER: git revert 433d3c4 (e 3f02091 no Rust).
