@@ -5,8 +5,7 @@ Thanks for wanting to help! Before you open a pull request, please read this.
 ## Who is listed as a contributor
 
 The contributors list is for people who really build WacOS. You show up as a contributor once you have
-**at least 10 merged commits with meaningful changes**: new features, real bug fixes, ports between the C++ and Rust
-editions, performance work.
+**at least 10 merged commits with meaningful changes**: new features, real bug fixes, performance work.
 
 Changes that don't count toward the 10:
 
@@ -21,7 +20,9 @@ co-author credit. Contributors who fall below this bar may be removed from the h
 
 - One topic per pull request, with a short description of what changed and how you tested it.
 - New options start **off by default** unless they fix a bug.
-- Every fix must work in both the regular (C++) and the Rust edition, or say which one it covers.
+- WacOS is Rust only since build-63: send changes to the code in `rust-teste/` (see Build in the README). The old
+  C++ code in `src/` is frozen and pull requests to it are closed.
+- Build it with `rust-teste\build-rust.ps1 -Unica` and test it on your PC before opening the pull request.
 - Don't add third-party code, icons, fonts or sounds without saying where they come from and under which license.
 - By sending a pull request you agree that it is released under the WacOS license (see [LICENSE](LICENSE)).
 

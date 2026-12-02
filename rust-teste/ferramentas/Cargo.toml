@@ -1,0 +1,30 @@
+[package]
+name = "wacos-ferramentas"
+version = "0.1.0"
+edition = "2021"
+description = "Ferramentas de teste (porte em Rust de src/tools): DialogoTeste, BandejaTeste, MenuTeste, perfil, svg2png"
+publish = false
+build = "../recursos/build.rs"
+
+[[bin]]
+name = "DialogoTeste"
+path = "src/bin/dialogo_teste.rs"
+
+[[bin]]
+name = "BandejaTeste"
+path = "src/bin/bandeja_teste.rs"
+
+[[bin]]
+name = "MenuTeste"
+path = "src/bin/menu_teste.rs"
+
+[[bin]]
+name = "perfil"
+path = "src/bin/perfil.rs"
+
+[[bin]]
+name = "svg2png"
+path = "src/bin/svg2png.rs"
+
+[dependencies]
+comum = { package = "wacos-comum", path = "../comum" }

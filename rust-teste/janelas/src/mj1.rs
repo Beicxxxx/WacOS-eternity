@@ -1,0 +1,1883 @@
+// macjanela.cpp, parte 1: estado por janela, medidas, recorte arredondado, faixa filha por DirectComposition, desenho
+// da faixa (botões e título), cor da barra, moldura dos cantos e sombra.
+
+pub static G_MOD: AtomicIsize = AtomicIsize::new(0);
+pub fn g_mod() -> HINSTANCE {
+    HINSTANCE(G_MOD.load(Ordering::SeqCst) as *mut _)
+}
+pub const PROP: PCWSTR = w!("MacJanela"); // janela já tratada
+pub const PROP_MENU: PCWSTR = w!("MacJanelaMenu"); // a barra de menus guardada (a barra do Shell lê daqui)
+pub const PROP_INFO: PCWSTR = w!("MacJanelaInfo");
+pub const SUBCLASS_ID: usize = 0x4D41434A;
+pub static G_MSG_TILE: AtomicU32 = AtomicU32::new(0); // "MacJanelaEncaixar"
+/// carregada pelo próprio app do WacOS (WacOSPropria, barra_mac.h), não pelo gancho do Shell
+pub static G_PROPRIO: AtomicBool = AtomicBool::new(false);
+pub static G_MSG_UNDO: AtomicU32 = AtomicU32::new(0);
+pub static G_MSG_ZOOM: AtomicU32 = AtomicU32::new(0);
+/// barra própria: ler a tela custa ~5,5 ms e a foto do app até ~30 ms, na thread da janela DELE (não baixar sem medir)
+pub const RELE_COR_MS: u32 = 100;
+pub const REFOTO_MS: u32 = 250;
+pub const CLR_INVALID: u32 = 0xFFFF_FFFF;
+
+/// fábricas e formatos de texto (uma vez por processo; só a thread das janelas usa)
+pub struct Fab {
+    pub d2d: ID2D1Factory,
+    pub dw: IDWriteFactory,
+    pub tf: Option<IDWriteTextFormat>,
+    /// Leopard: o título em Lucida 13 normal
+    pub tf_leo: Option<IDWriteTextFormat>,
+    /// título das janelas de plug-in (menor, normal)
+    pub tf_tool: Option<IDWriteTextFormat>,
+}
+pub static FAB: Global<Option<Fab>> = Global::new(None);
+pub fn fab() -> Option<&'static Fab> {
+    FAB.get().as_ref()
+}
+
+pub fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    r as u32 | (g as u32) << 8 | (b as u32) << 16
+}
+pub fn get_r(c: u32) -> u8 {
+    c as u8
+}
+pub fn get_g(c: u32) -> u8 {
+    (c >> 8) as u8
+}
+pub fn get_b(c: u32) -> u8 {
+    (c >> 16) as u8
+}
+pub fn cor_d2d(c: u32, a: f32) -> Cor {
+    col(get_r(c) as f32 / 255.0, get_g(c) as f32 / 255.0, get_b(c) as f32 / 255.0, a)
+}
+
+pub struct Info {
+    pub owner: HWND,
+    pub overlay: HWND,
+    /// estilo original
+    pub style: i32,
+    /// barra de menus original
+    pub menu: HMENU,
+    pub active: bool,
+    pub hover_lights: bool,
+    pub dark: bool,
+    pub press: i32,
+    /// cor da barra lida do próprio app (o topo da área dele)
+    pub cap: u32,
+    /// última leitura (só guarda a cor lida duas vezes igual)
+    pub last_read: u32,
+    /// até quando reler a cada quadro (logo depois de aparecer ou ativar)
+    pub fast_until: u32,
+    /// ainda não leu a cor de verdade desta janela
+    pub need_color: bool,
+    /// ampliada pelo botão verde (ocupa a área de trabalho, mas não está "maximizada")
+    pub zoomed: bool,
+    /// tamanho de antes de ampliar
+    pub before: RECT,
+    /// encaixada numa metade/quarto da tela
+    pub tiled: bool,
+    /// a classe pedia a sombra antiga do Windows (CS_DROPSHADOW): desligada enquanto tratamos
+    pub drop_shadow: bool,
+    pub attached_at: u32,
+    /// arrastando/redimensionando agora
+    pub moving: bool,
+    pub move_start: RECT,
+    pub last_start_at: u32,
+    /// retângulo no começo do último arrasto (o "antes" quando o Shell encaixa)
+    pub last_start: RECT,
+    /// sombra grande do Mac, logo abaixo da janela
+    pub shadow: sombra::Sombra,
+    // modo "barra própria" (Chrome, Discord, VS Code...): o app desenha a barra e os botões dele
+    pub custom: bool,
+    /// largura dos botões do app (pt); 0 = ainda não medida (PATCH_R)
+    pub patch_r: f32,
+    pub cor_canto_at: u32,
+    /// sempre false desde 22/11/2026: as capas dos cantos do Finder saíram
+    pub capas: bool,
+    // o grupo de ícones do começo da linha (as setas do Discord), levado para depois dos botões do Mac
+    pub chunk_w: i32,
+    pub chunk_h: i32,
+    pub chunk_src: i32,
+    pub chunk_dst: i32,
+    pub chunk_top: i32,
+    pub th_grupo: isize,
+    /// barra própria: a faixa é uma janela FILHA do app (move junto, no mesmo quadro)
+    pub filho: bool,
+    pub minis: HWND,
+    // a faixa filha desenha por DirectComposition
+    pub dc_target: Option<IDCompositionTarget>,
+    pub dc_visual: Option<IDCompositionVisual>,
+    pub dc_surface: Option<IDCompositionSurface>,
+    pub dc_w: i32,
+    pub dc_h: i32,
+    pub img_grupo: Vec<u32>,
+    pub img_seta: Vec<u32>,
+    // o grupo de botões do app logo antes dos botões do Windows, levado para a borda direita
+    pub gr_w: i32,
+    pub gr_h: i32,
+    pub gr_src: i32,
+    pub gr_top: i32,
+    pub img_grupo_r: Vec<u32>,
+    pub recap_ate: u32,
+    pub recap_on: bool,
+    // Chrome com o gancho: o ˅ da busca de abas na ponta direita da linha
+    pub seta_x: i32,
+    pub seta_y: i32,
+    pub seta_w: i32,
+    pub seta_h: i32,
+    pub th_seta: isize,
+    /// o mouse está em cima de: 1 o grupo movido, 2 o ˅, 3 o grupo da direita (repassado ao app)
+    pub sobre: i32,
+    pub bar_glyph: i32,
+    pub bar_cor: i32,
+    /// a faixa cobriria desenho do app: a janela fica com a barra do próprio app
+    pub recusa: bool,
+    /// medida que contradiz a recusa atual, esperando a confirmação (issue #497)
+    pub recusa_n: u8,
+    /// quantas vezes a recusa já trocou nesta janela
+    pub recusa_trocas: u8,
+    /// último desenho da barra por mudança de título (WM_SETTEXT)
+    pub titulo_at: u32,
+    pub capas_vis: RECT,
+    pub capas_at: u32,
+    pub layout_at: u32,
+    pub cor_gravada: u32,
+    pub size_at: u32,
+    pub remedir: bool,
+    pub last_pos: POINT,
+    /// janela de ferramenta com barra (plug-ins VST): barra escura compacta
+    pub tool: bool,
+    /// animação do "ampliar" em curso: a janela está escondida (cloak) mudando de tamanho
+    pub transit: bool,
+    pub color_freeze_until: u32,
+    /// altura da barra do app (px), medida na tela
+    pub bar_h: i32,
+    pub left_color: u32,
+    pub right_color: u32,
+    /// tamanho com que o recorte arredondado foi feito (0 = sem recorte)
+    pub rgn: SIZE,
+    pub il: i32,
+    pub it: i32,
+    pub ir: i32,
+    pub ib: i32,
+    /// prévia do encaixe enquanto arrasta
+    pub preview: HWND,
+    pub preview_for: RECT,
+    /// moldura: cantos suaves e contorno do Mac
+    pub corner: [HWND; 1],
+    /// cor do app junto aos cantos de baixo e de cima
+    pub bottom: [u32; 2],
+    pub topc: [u32; 2],
+    pub corner_key: [u32; 10],
+    // a última imagem da barra e da moldura: entram na foto do Window Wobble (issue #26)
+    pub foto_barra: Vec<u32>,
+    pub foto_moldura: Vec<u32>,
+    pub foto_barra_sz: SIZE,
+    pub foto_moldura_sz: SIZE,
+}
+impl Info {
+    pub fn new(owner: HWND) -> Self {
+        Info {
+            owner,
+            overlay: HWND::default(),
+            style: 0,
+            menu: HMENU::default(),
+            active: true,
+            hover_lights: false,
+            dark: false,
+            press: -1,
+            cap: CLR_INVALID,
+            last_read: CLR_INVALID,
+            fast_until: 0,
+            need_color: true,
+            zoomed: false,
+            before: RECT::default(),
+            tiled: false,
+            drop_shadow: false,
+            attached_at: unsafe { GetTickCount() },
+            moving: false,
+            move_start: RECT::default(),
+            last_start_at: 0,
+            last_start: RECT::default(),
+            shadow: sombra::Sombra::default(),
+            custom: false,
+            patch_r: 0.0,
+            cor_canto_at: 0,
+            capas: false,
+            chunk_w: 0,
+            chunk_h: 0,
+            chunk_src: 0,
+            chunk_dst: 0,
+            chunk_top: 0,
+            th_grupo: 0,
+            filho: false,
+            minis: HWND::default(),
+            dc_target: None,
+            dc_visual: None,
+            dc_surface: None,
+            dc_w: 0,
+            dc_h: 0,
+            img_grupo: Vec::new(),
+            img_seta: Vec::new(),
+            gr_w: 0,
+            gr_h: 0,
+            gr_src: 0,
+            gr_top: 0,
+            img_grupo_r: Vec::new(),
+            recap_ate: 0,
+            recap_on: false,
+            seta_x: 0,
+            seta_y: 0,
+            seta_w: 0,
+            seta_h: 0,
+            th_seta: 0,
+            sobre: 0,
+            bar_glyph: 0,
+            bar_cor: 0,
+            recusa: false,
+            recusa_n: 0,
+            recusa_trocas: 0,
+            titulo_at: 0,
+            capas_vis: RECT::default(),
+            capas_at: 0,
+            layout_at: 0,
+            cor_gravada: CLR_INVALID,
+            size_at: 0,
+            remedir: false,
+            last_pos: POINT { x: i32::MIN, y: i32::MIN },
+            tool: false,
+            transit: false,
+            color_freeze_until: 0,
+            bar_h: 0,
+            left_color: rgb(32, 32, 32),
+            right_color: rgb(32, 32, 32),
+            rgn: SIZE::default(),
+            il: -1,
+            it: 0,
+            ir: 0,
+            ib: 0,
+            preview: HWND::default(),
+            preview_for: RECT::default(),
+            corner: [HWND::default()],
+            bottom: [CLR_INVALID; 2],
+            topc: [CLR_INVALID; 2],
+            corner_key: [0; 10],
+            foto_barra: Vec::new(),
+            foto_moldura: Vec::new(),
+            foto_barra_sz: SIZE::default(),
+            foto_moldura_sz: SIZE::default(),
+        }
+    }
+}
+/// o Info guardado na janela (propriedade "MacJanelaInfo")
+pub fn info_of(h: HWND) -> Option<&'static mut Info> {
+    let p = unsafe { GetPropW(h, PROP_INFO) }.0 as *mut Info;
+    if p.is_null() {
+        None
+    } else {
+        Some(unsafe { &mut *p })
+    }
+}
+pub fn tick() -> u32 {
+    unsafe { GetTickCount() }
+}
+pub fn class_name(h: HWND) -> String {
+    let mut c = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut c) };
+    String::from_utf16_lossy(&c[..n.max(0) as usize])
+}
+pub fn win_rect(h: HWND) -> RECT {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(h, &mut r);
+    }
+    r
+}
+pub fn client_rect(h: HWND) -> RECT {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetClientRect(h, &mut r);
+    }
+    r
+}
+pub fn client_origin(h: HWND) -> POINT {
+    let mut c = POINT { x: 0, y: 0 };
+    unsafe {
+        let _ = ClientToScreen(h, &mut c);
+    }
+    c
+}
+pub fn visible(h: HWND) -> bool {
+    !h.0.is_null() && unsafe { IsWindowVisible(h) }.as_bool()
+}
+pub fn zoomed(h: HWND) -> bool {
+    unsafe { IsZoomed(h) }.as_bool()
+}
+pub fn iconic(h: HWND) -> bool {
+    unsafe { IsIconic(h) }.as_bool()
+}
+pub fn get_style(h: HWND) -> i32 {
+    unsafe { GetWindowLongW(h, GWL_STYLE) }
+}
+pub fn get_ex(h: HWND) -> i32 {
+    unsafe { GetWindowLongW(h, GWL_EXSTYLE) }
+}
+pub fn owner_of(h: HWND) -> HWND {
+    unsafe { GetWindow(h, GW_OWNER) }.unwrap_or_default()
+}
+
+// ---- App travado (issue #8): a sombra, a moldura e a barra são janelas da mesma thread do app e param junto com ele.
+// Uma thread vigia olha a cada 700 ms; com o dono travado, esconde as nossas pelo DWM (cloak: não manda mensagem) e
+// mostra de novo quando ele volta.
+unsafe extern "system" fn vigia_uma(w_: HWND, _: LPARAM) -> BOOL {
+    // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
+    crate::guarda(FALSE, || {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(w_, Some(&mut pid));
+        if pid != GetCurrentProcessId() {
+            return TRUE;
+        }
+        let c = class_name(w_);
+        let dono = if c == "MacJanelaSombra" {
+            HWND(GetPropW(w_, w!("MacSombraDono")).0)
+        } else if c == "MacJanelaCanto" || c == "MacJanelaBarra" {
+            owner_of(w_)
+        } else {
+            HWND::default()
+        };
+        if dono.0.is_null() {
+            return TRUE;
+        }
+        let escondida = !GetPropW(w_, w!("MacTravadaOculta")).0.is_null();
+        // sem a janela-fantasma do Windows (sem_fantasma) a janela travada fica no lugar, com o nosso desenho parado por
+        // cima, igual a ela: nada a esconder (só a devolver, se estava escondida de antes)
+        let travado = !SEM_FANTASMA.load(Ordering::SeqCst) && IsWindow(dono).as_bool() && IsHungAppWindow(dono).as_bool();
+        if travado && !escondida && IsWindowVisible(w_).as_bool() {
+            let on: i32 = 1;
+            if DwmSetWindowAttribute(w_, DWMWA_CLOAK, &on as *const _ as *const _, 4).is_ok() {
+                let _ = SetPropW(w_, w!("MacTravadaOculta"), HANDLE(1 as *mut _));
+            }
+        } else if !travado && escondida {
+            let off: i32 = 0;
+            let _ = DwmSetWindowAttribute(w_, DWMWA_CLOAK, &off as *const _ as *const _, 4);
+            let _ = RemovePropW(w_, w!("MacTravadaOculta"));
+            if IsWindow(dono).as_bool() {
+                let _ = PostMessageW(dono, WM_NULL, WPARAM(0), LPARAM(0));
+            }
+        }
+        TRUE
+    })
+}
+static VIGIA: AtomicBool = AtomicBool::new(false);
+/// Aba ou app travado: o Windows troca a janela pela "fantasma" (Não está respondendo), desenhada por ele com a barra do
+/// Windows, onde a DLL não entra. Pedido do usuário (27/11/2026): nos programas com a barra do Mac, sem a fantasma; a
+/// janela travada fica como estava (com a barra do Mac) até voltar. Vale para o processo inteiro, uma vez.
+pub static SEM_FANTASMA: AtomicBool = AtomicBool::new(false);
+pub fn sem_fantasma() {
+    if !SEM_FANTASMA.swap(true, Ordering::SeqCst) {
+        unsafe { DisableProcessWindowsGhosting() };
+    }
+}
+pub fn vigia_travadas() {
+    if VIGIA.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let r = std::thread::Builder::new().stack_size(64 * 1024).spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        unsafe {
+            if !velha() {
+                let _ = EnumWindows(Some(vigia_uma), LPARAM(0)); // cópia velha: a nova vigia
+            }
+        }
+    });
+    if r.is_err() {
+        VIGIA.store(false, Ordering::SeqCst);
+    }
+}
+
+// Regra da DLL: na thread da janela do app, nada que espere disco ou Registro. A primeira leitura do processo é direta;
+// as outras vão para outra thread (Discord, Claude e Chrome paravam segundos quando o disco engasgava).
+pub fn no_pool(f: fn(), lendo: &'static AtomicBool) {
+    if lendo.swap(true, Ordering::SeqCst) {
+        return; // uma leitura por vez
+    }
+    if std::thread::Builder::new()
+        .spawn(move || {
+            f();
+            lendo.store(false, Ordering::SeqCst);
+        })
+        .is_err()
+    {
+        lendo.store(false, Ordering::SeqCst);
+    }
+}
+static G_ECONOMIA: AtomicBool = AtomicBool::new(false);
+static ECONOMIA_AT: AtomicU32 = AtomicU32::new(0);
+/// na bateria ou com a Economia de Energia do Windows (issue #490): a releitura da cor da barra vai mais devagar. Lido no
+/// máximo a cada 10 s (GetSystemPowerStatus não espera disco)
+pub fn economia() -> bool {
+    let now = tick() | 1;
+    let at = ECONOMIA_AT.load(Ordering::Relaxed);
+    if at == 0 || now.wrapping_sub(at) > 10000 {
+        ECONOMIA_AT.store(now, Ordering::Relaxed);
+        let mut ps = SYSTEM_POWER_STATUS::default();
+        let eco = unsafe { GetSystemPowerStatus(&mut ps) }.is_ok() && (ps.ACLineStatus == 0 || ps.SystemStatusFlag == 1);
+        G_ECONOMIA.store(eco, Ordering::Relaxed);
+    }
+    G_ECONOMIA.load(Ordering::Relaxed)
+}
+static G_ESCURO: AtomicBool = AtomicBool::new(false);
+static LENDO_ESCURO: AtomicBool = AtomicBool::new(false);
+static ESCURO_AT: AtomicU32 = AtomicU32::new(0);
+fn ler_escuro() {
+    let mut v = 1u32;
+    let mut cb = 4u32;
+    unsafe {
+        let _ = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut cb));
+    }
+    G_ESCURO.store(v == 0, Ordering::SeqCst);
+}
+/// force: o tema do Windows acabou de mudar
+pub fn dark_f(force: bool) -> bool {
+    let now = tick() | 1;
+    let at = ESCURO_AT.load(Ordering::SeqCst);
+    if at == 0 || force {
+        ESCURO_AT.store(now, Ordering::SeqCst);
+        ler_escuro();
+    } else if now.wrapping_sub(at) > 2000 {
+        ESCURO_AT.store(now, Ordering::SeqCst);
+        no_pool(ler_escuro, &LENDO_ESCURO);
+    }
+    G_ESCURO.load(Ordering::SeqCst)
+}
+pub fn dark() -> bool {
+    dark_f(false)
+}
+pub fn scale(h: HWND) -> f32 {
+    unsafe { GetDpiForWindow(h) as f32 / 96.0 }.max(0.5)
+}
+/// faixa da barra de título na tela: do topo visível da janela até o começo da área do programa
+pub fn caption_rect(h: HWND) -> RECT {
+    let wr = win_rect(h);
+    let c = client_origin(h);
+    let cr = client_rect(h);
+    let side = c.x - wr.left; // borda (com a parte invisível de redimensionar)
+    let top = if zoomed(h) { wr.top + side } else { wr.top + 1 };
+    RECT { left: c.x, top, right: c.x + cr.right, bottom: c.y }
+}
+/// barra unificada (macOS 27, apps do WacOS): o app desenha a barra de ferramentas nos primeiros N pt da área dele
+pub fn unified_bar(h: HWND) -> i32 {
+    unsafe { GetPropW(h, w!("WacOSBarraUnificada")) }.0 as isize as i32
+}
+/// 0: não mexe; 1: barra padrão do Windows; 2: barra desenhada pelo próprio app (Chromium/Electron e afins).
+/// showing: chamada no WM_SHOWWINDOW, antes de ficar visível
+pub fn mode(h: HWND, showing: bool) -> i32 {
+    unsafe {
+        if GetAncestor(h, GA_ROOT) != h || (!showing && !visible(h)) || !GetPropW(h, PROP).0.is_null() {
+            return 0;
+        }
+    }
+    let (st, ex) = (get_style(h) as u32, get_ex(h) as u32);
+    if st & WS_CHILD.0 != 0 {
+        return 0;
+    }
+    // diálogo de progresso (WinRAR, 7-Zip, instaladores: issue #491, a extração congelava): fica o do Windows
+    if class_name(h) == "#32770" && unsafe { FindWindowExW(h, None, w!("msctls_progress32"), None) }.is_ok_and(|c| !c.0.is_null()) {
+        return 0;
+    }
+    // janela de ferramenta: só a que tem barra de título e dono (plug-in do Ableton) ou, sem dono, com o fechar (Cubase)
+    let caption = st & WS_CAPTION.0 == WS_CAPTION.0;
+    if ex & WS_EX_TOOLWINDOW.0 != 0 && (!caption || (owner_of(h).0.is_null() && st & WS_SYSMENU.0 == 0)) {
+        return 0;
+    }
+    let wr = win_rect(h);
+    let c = client_origin(h);
+    let sc = scale(h);
+    // maximizada: o topo do retângulo fica acima da tela (borda invisível); a barra começa depois dela
+    let top = if zoomed(h) { wr.top + (c.x - wr.left) } else { wr.top };
+    let cap = c.y - top;
+    if caption && cap as f32 >= 20.0 * sc && cap as f32 <= 90.0 * sc {
+        return 1;
+    }
+    if caption && unified_bar(h) > 0 {
+        return 1; // barra unificada: a faixa é do app
+    }
+    // barra própria (Chrome, Discord, Electron): os três botões do Mac à esquerda e a faixa da cor da barra por cima
+    // dos botões do Windows, SEM converter o maximizar (o F11 continua o dele) e sem recorte. barra_mac_propria=1 liga.
+    if (cap as f32) < 20.0 * sc && barra_propria() && st & WS_THICKFRAME.0 != 0 && st & WS_MAXIMIZEBOX.0 != 0 && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0 && !fullscreen(h) {
+        if class_name(h) == "Chrome_WidgetWin_1" && processo_chromium() && wr.right - wr.left >= 300 && wr.bottom - wr.top >= 200 {
+            return 2;
+        }
+    }
+    0
+}
+/// modo barra própria: a faixa cobre o topo visível da janela (sem a borda invisível); vale a interseção da área do
+/// app com o retângulo visível do DWM (o DWM às vezes informa a janela inteira)
+pub fn frame_rect(h: HWND) -> RECT {
+    let c = client_origin(h);
+    let cr = client_rect(h);
+    let cli = RECT { left: c.x, top: c.y, right: c.x + cr.right, bottom: c.y + cr.bottom };
+    unsafe {
+        let aware = GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) != DPI_AWARENESS_UNAWARE;
+        let mut r = RECT::default();
+        if !aware || DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+            return cli;
+        }
+        let x = RECT { left: r.left.max(cli.left), top: r.top.min(cli.top), right: r.right.min(cli.right), bottom: r.bottom.min(cli.bottom) };
+        if x.right > x.left && x.bottom > x.top {
+            x
+        } else {
+            cli
+        }
+    }
+}
+/// GTK (GIMP 3, Inkscape) e quem desenha pela placa de vídeo (Windows Terminal, WinUI): a barra que o PaintNC pinta com
+/// GDI não aparece; a faixa pinta a cor dela (issues #20 e #26)
+pub fn pinta_barra_na_faixa(h: HWND) -> bool {
+    if get_ex(h) as u32 & WS_EX_NOREDIRECTIONBITMAP.0 != 0 {
+        return true;
+    }
+    class_name(h).starts_with("gdkWindow")
+}
+
+// ---- Window Wobble (mod do Windhawk): tira a foto da janela com PrintWindow e balança a foto. As nossas janelas por
+// cima não saem nela (issue #26): o PrintWindow que o mod importa passa por aqui e desenhamos a barra e a moldura nela.
+type PrintWindowFn = unsafe extern "system" fn(HWND, HDC, u32) -> BOOL;
+static G_PRINT_WINDOW: AtomicIsize = AtomicIsize::new(0);
+unsafe fn desenha_foto(dc: HDC, janela: HWND, px: &[u32], sz: SIZE, wr: &RECT) {
+    if !visible(janela) || sz.cx <= 0 || sz.cy <= 0 || px.len() != (sz.cx * sz.cy) as usize {
+        return;
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(janela, &mut r).is_err() {
+        return;
+    }
+    let mem = CreateCompatibleDC(dc);
+    let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: sz.cx, biHeight: -sz.cy, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    if let Ok(bmp) = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+        if !bits.is_null() {
+            std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u32, px.len());
+            let old = SelectObject(mem, bmp);
+            let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+            let _ = GdiAlphaBlend(dc, r.left - wr.left, r.top - wr.top, sz.cx, sz.cy, mem, 0, 0, sz.cx, sz.cy, bf);
+            SelectObject(mem, old);
+        }
+        let _ = DeleteObject(bmp);
+    }
+    let _ = DeleteDC(mem);
+}
+unsafe extern "system" fn print_window_nosso(h: HWND, dc: HDC, f: u32) -> BOOL {
+    // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
+    crate::guarda(FALSE, || {
+        let p = G_PRINT_WINDOW.load(Ordering::SeqCst);
+        let ok = if p != 0 { std::mem::transmute::<isize, PrintWindowFn>(p)(h, dc, f) } else { FALSE };
+        if ok.as_bool() {
+            // (o C++ protege com __try: um erro aqui não pode derrubar o app)
+            let _ = std::panic::catch_unwind(|| desenha_nossas_na_foto(h, dc));
+        }
+        ok
+    })
+}
+/// troca o PrintWindow na tabela de importação do módulo do Window Wobble (só dele)
+unsafe fn patch_iat(m: HMODULE) -> bool {
+    use comum::windows::Win32::System::Diagnostics::Debug::*;
+    use comum::windows::Win32::System::SystemServices::*;
+    let base = m.0 as *const u8;
+    let dos = &*(base as *const IMAGE_DOS_HEADER);
+    if dos.e_magic != IMAGE_DOS_SIGNATURE {
+        return false;
+    }
+    #[cfg(target_pointer_width = "64")]
+    let nt = &*(base.add(dos.e_lfanew as usize) as *const IMAGE_NT_HEADERS64);
+    #[cfg(target_pointer_width = "32")]
+    let nt = &*(base.add(dos.e_lfanew as usize) as *const IMAGE_NT_HEADERS32);
+    let dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT.0 as usize];
+    if dir.VirtualAddress == 0 {
+        return false;
+    }
+    let mut done = false;
+    let mut imp = base.add(dir.VirtualAddress as usize) as *const IMAGE_IMPORT_DESCRIPTOR;
+    while (*imp).Name != 0 {
+        let nome = std::ffi::CStr::from_ptr(base.add((*imp).Name as usize) as *const i8).to_string_lossy().to_lowercase();
+        if nome == "user32.dll" {
+            let mut thunk = base.add((*imp).FirstThunk as usize) as *mut usize;
+            let oft = (*imp).Anonymous.OriginalFirstThunk;
+            let mut orig = if oft != 0 { base.add(oft as usize) as *const usize } else { thunk as *const usize };
+            while *orig != 0 {
+                let ordinal_flag: usize = 1 << (usize::BITS - 1);
+                if *orig & ordinal_flag == 0 {
+                    let by_name = base.add(*orig) as *const IMAGE_IMPORT_BY_NAME;
+                    let fname = std::ffi::CStr::from_ptr((*by_name).Name.as_ptr() as *const i8);
+                    if fname.to_bytes() == b"PrintWindow" {
+                        if *thunk == print_window_nosso as *const () as usize {
+                            return true;
+                        }
+                        let mut old = PAGE_PROTECTION_FLAGS(0);
+                        if VirtualProtect(thunk as *const _, std::mem::size_of::<usize>(), PAGE_READWRITE, &mut old).is_err() {
+                            return false;
+                        }
+                        if G_PRINT_WINDOW.load(Ordering::SeqCst) == 0 {
+                            G_PRINT_WINDOW.store(*thunk as isize, Ordering::SeqCst);
+                        }
+                        std::ptr::write_volatile(thunk, print_window_nosso as *const () as usize);
+                        let _ = VirtualProtect(thunk as *const _, std::mem::size_of::<usize>(), old, &mut old);
+                        done = true;
+                    }
+                }
+                orig = orig.add(1);
+                thunk = thunk.add(1);
+            }
+        }
+        imp = imp.add(1);
+    }
+    done
+}
+static WOBBLE_AT: AtomicU32 = AtomicU32::new(0);
+static WOBBLE_FEITO: AtomicBool = AtomicBool::new(false);
+/// procura o módulo do Window Wobble (window-wobble_<versão>_<n>.dll) no processo; no máximo a cada 3 s
+pub fn patch_wobble() {
+    let at = WOBBLE_AT.load(Ordering::SeqCst);
+    if WOBBLE_FEITO.load(Ordering::SeqCst) || (at != 0 && tick().wrapping_sub(at) < 3000) {
+        return;
+    }
+    WOBBLE_AT.store(tick() | 1, Ordering::SeqCst);
+    unsafe {
+        let mut mods = [HMODULE::default(); 512];
+        let mut need = 0u32;
+        if K32EnumProcessModules(GetCurrentProcess(), mods.as_mut_ptr(), std::mem::size_of_val(&mods) as u32, &mut need).as_bool() == false && need == 0 {
+            return;
+        }
+        let n = (need as usize / std::mem::size_of::<HMODULE>()).min(512);
+        for m in &mods[..n] {
+            let mut nome = [0u16; 260];
+            let k = K32GetModuleBaseNameW(GetCurrentProcess(), *m, &mut nome) as usize;
+            if k == 0 {
+                continue;
+            }
+            if String::from_utf16_lossy(&nome[..k]).to_lowercase().starts_with("window-wobble_") && patch_iat(*m) {
+                WOBBLE_FEITO.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+// ---- canto contínuo da Apple ("squircle", corner smoothing de 60%): o recorte, a moldura suavizada, a faixa e a prévia
+// do encaixe usam a mesma curva (squircle.h, o mesmo do Finder)
+/// até onde a curva vai (px) a partir da quina
+pub fn sq_ext(r: f32, hw: f32, hh: f32) -> f32 {
+    let rr = sq::sq_raio(r, hw, hh);
+    if rr > 0.0 {
+        sq::perfil_sq(rr).p
+    } else {
+        0.0
+    }
+}
+/// distância (px) até a borda de um retângulo de cantos contínuos centrado em 0 (meias medidas hw × hh, raio r); < 0
+/// dentro. qx/qy > 0 nos dois: o ponto está na área do canto. `p`: o perfil do raio (fora dos laços)
+pub fn sq_sdf(x: f32, y: f32, hw: f32, hh: f32, p: Option<&sq::SqPerfil>) -> (f32, f32, f32) {
+    let (dx, dy) = (hw - x.abs(), hh - y.abs());
+    let Some(pp) = p else { return (-dx.min(dy), -1.0, -1.0) };
+    let (qx, qy) = (pp.p - dx, pp.p - dy);
+    if dx >= pp.p || dy >= pp.p {
+        return (-dx.min(dy), qx, qy);
+    }
+    // fora da borda reta mas ainda na zona do canto: a distância é até a curva (senão sobrava um quadradinho: #26)
+    if dx < 0.0 || dy < 0.0 {
+        return (pp.dist(dx.max(0.0), dy.max(0.0)) + (-dx).max(-dy), qx, qy);
+    }
+    let dist = pp.dist(dx, dy);
+    (if dy > pp.y_at(dx) { -dist } else { dist }, qx, qy)
+}
+pub fn perfil_para(r: f32, hw: f32, hh: f32) -> Option<sq::SqPerfil> {
+    let rr = sq::sq_raio(r, hw, hh);
+    (rr > 0.0).then(|| sq::perfil_sq(rr))
+}
+/// a curva de um canto (D2D) com extensão e: no de cima à esquerda (dir = false) de (cx - e, cy) até (cx, cy - e); no de
+/// cima à direita (dir = true) de (cx, cy - e) até (cx + e, cy). O ponto de partida já tem de estar na figura.
+pub unsafe fn sq_canto(sk: &ID2D1GeometrySink, cx: f32, cy: f32, e: f32, dir: bool) {
+    if e <= 0.0 {
+        return;
+    }
+    let p = sq::perfil_sq(e / 1.6);
+    let k = e / p.p;
+    let n = p.xs.len();
+    for i in 1..n {
+        let j = if dir { i } else { n - 1 - i };
+        let (dx, dy) = (p.xs[j] * k, p.ys[j] * k);
+        if dir {
+            sk.AddLine(pt(cx + e - dx, cy - e + dy));
+        } else {
+            sk.AddLine(pt(cx - e + dx, cy - e + dy));
+        }
+    }
+}
+/// recorte arredondado [x0, x1) × [y0, y1) com raio r (px), simétrico e sempre por dentro do arco da moldura suavizada
+/// (o CreateRoundRectRgn do Windows não é simétrico e sobravam "cantinhos" claros)
+pub fn round_rgn(x0: i32, y0: i32, x1: i32, y1: i32, r: i32) -> HRGN {
+    let (w_, h) = (x1 - x0, y1 - y0);
+    let r = r.clamp(0, (w_.min(h) / 2).max(0));
+    let rr = sq::sq_raio(r as f32, w_ as f32 / 2.0, h as f32 / 2.0);
+    let perfil = (rr > 0.0).then(|| sq::perfil_sq(rr));
+    let e = perfil.as_ref().map(|p| p.p).unwrap_or(0.0);
+    let ei = e.ceil() as i32;
+    // quantos pixels ficam de fora no começo da linha y (0 = topo): o centro do pixel 0,5 px para dentro
+    let inset = |y: i32| -> i32 {
+        let yy = if y < ei { y } else { h - 1 - y };
+        let Some(p) = &perfil else { return 0 };
+        if yy as f32 >= e {
+            return 0;
+        }
+        let dy = yy as f32 + 0.5;
+        for k in 0..=ei {
+            let dx = k as f32 + 0.5;
+            let d = if dx >= p.p {
+                -dx.min(dy)
+            } else {
+                let dist = p.dist(dx, dy);
+                if dy > p.y_at(dx) {
+                    -dist
+                } else {
+                    dist
+                }
+            };
+            if d <= -0.45 {
+                return k; // (folga: na 1ª linha o centro fica a 0,5 px exatos da borda)
+            }
+        }
+        -1 // linha inteira fora da curva
+    };
+    let mut rows: Vec<RECT> = Vec::new();
+    let mut y = 0;
+    while y < h {
+        let k = inset(y);
+        if k < 0 || 2 * k >= w_ {
+            y += 1;
+            continue;
+        }
+        if y >= ei && y < h - ei {
+            rows.push(RECT { left: x0, top: y0 + y, right: x1, bottom: y0 + h - ei }); // o meio de uma vez
+            y = h - ei;
+            continue;
+        }
+        rows.push(RECT { left: x0 + k, top: y0 + y, right: x1 - k, bottom: y0 + y + 1 });
+        y += 1;
+    }
+    let hdr = std::mem::size_of::<RGNDATAHEADER>();
+    let mut buf = vec![0u8; hdr + rows.len() * std::mem::size_of::<RECT>()];
+    unsafe {
+        let rd = buf.as_mut_ptr() as *mut RGNDATAHEADER;
+        *rd = RGNDATAHEADER { dwSize: hdr as u32, iType: RDH_RECTANGLES, nCount: rows.len() as u32, nRgnSize: (rows.len() * std::mem::size_of::<RECT>()) as u32, rcBound: RECT { left: x0, top: y0, right: x1, bottom: y1 } };
+        std::ptr::copy_nonoverlapping(rows.as_ptr() as *const u8, buf.as_mut_ptr().add(hdr), rows.len() * std::mem::size_of::<RECT>());
+        ExtCreateRegion(None, buf.len() as u32, buf.as_ptr() as *const RGNDATA)
+    }
+}
+/// pt: botões do Mac / os três botões do app (46 pt cada no Windows)
+pub const PATCH_L: f32 = 80.0;
+pub const PATCH_R: f32 = 3.0 * 46.0 + 6.0;
+/// a medida do app, quando já se sabe (e o grupo levado para a borda direita, coberto)
+pub fn patch_r(i: &Info) -> f32 {
+    let mut b = if i.patch_r > 0.0 { i.patch_r } else { PATCH_R };
+    if i.gr_w > 0 {
+        let f = frame_rect(i.owner);
+        b = b.max((f.right - f.left - i.gr_src) as f32 / scale(i.owner) + 2.0);
+    }
+    b
+}
+/// apps do Windows (barra padrão, mais alta que a do Mac): os botões 4 pt mais para dentro (Reddit, 20/11/2026)
+pub fn win_app_inset(i: &Info) -> f32 {
+    if i.custom || i.tool || own_app() || unified_bar(i.owner) != 0 || leopard::on() {
+        0.0
+    } else {
+        4.0
+    }
+}
+/// posição dos três botões (pt): centro do 1º, passo entre centros e raio; o desenho e o clique usam esta
+pub fn lights_layout(i: &Info) -> (f32, f32, f32) {
+    let (mut lx0, mut lpitch, mut lr) = if i.tool { (14.0, 20.0, 6.0) } else { (19.0, 23.0, 7.0) };
+    // Tahoe (guia, seção 9.1): só título = 14×14 com centro em 16, 23 entre eles; utilitário = 10×10, centro 13, 17
+    if tema_tahoe() {
+        (lx0, lpitch, lr) = if i.tool { (13.0, 17.0, 5.0) } else { (16.0, 23.0, 7.0) };
+    }
+    let u = unified_bar(i.owner);
+    if u != 0 {
+        // macOS 27: com barra de ferramentas 26, 49, 72; só título 16, 39, 62
+        (lx0, lpitch, lr) = (if u > 40 { 26.0 } else { 16.0 }, 23.0, 7.0);
+    }
+    if leopard::on() && !i.tool && u == 0 {
+        (lx0, lpitch, lr) = (14.5, 21.0, 7.0); // Leopard (medido)
+    }
+    // barra própria (Chrome e afins): como o Chrome do Mac
+    if i.custom && !i.tool && !leopard::on() {
+        (lx0, lpitch, lr) = (19.0, 23.0, 7.0);
+    }
+    (lx0 + win_app_inset(i), lpitch, lr)
+}
+/// largura (pt) da faixa da esquerda na barra própria: só até 6 pt depois do verde
+pub fn patch_l(i: &Info) -> f32 {
+    let (lx0, lp, lr) = lights_layout(i);
+    lx0 + 2.0 * lp + lr + 6.0
+}
+/// a faixa da esquerda pintada: os botões e, quando há, o grupo movido para depois deles
+pub fn patch_left(i: &Info) -> f32 {
+    let sc = scale(i.owner);
+    let mut w_ = patch_l(i);
+    if i.chunk_w != 0 {
+        w_ = w_.max((i.chunk_dst + i.chunk_w) as f32 / sc + 4.0);
+    }
+    if i.seta_w != 0 {
+        w_ = w_.max((i.seta_x + i.seta_w) as f32 / sc + 1.0); // o ˅ de verdade, escondido
+    }
+    w_
+}
+/// onde a linha das abas começa (gancho do Chrome)
+pub fn lead_w(i: &Info) -> f32 {
+    let (lx0, lp, lr) = lights_layout(i);
+    lx0 + 2.0 * lp + lr + 4.0
+}
+/// altura (pt) do centro dos botões: no meio da barra do app (a linha das abas no Chrome, como no Mac)
+pub fn lights_y(i: &Info, hh: f32) -> f32 {
+    if i.custom && i.bar_h != 0 {
+        return i.bar_h as f32 / scale(i.owner) / 2.0;
+    }
+    hh / 2.0
+}
+pub fn bar_rect(i: &mut Info) -> RECT {
+    let u = unified_bar(i.owner);
+    if u != 0 {
+        // a faixa de cima da área do app
+        let c = client_origin(i.owner);
+        let cr = client_rect(i.owner);
+        return RECT { left: c.x, top: c.y, right: c.x + cr.right, bottom: c.y + (u as f32 * scale(i.owner)).round() as i32 };
+    }
+    if !i.custom {
+        let mut r = caption_rect(i.owner);
+        // tamanho fixo (diálogos): o recorte pega a janela inteira; a barra vai até o recorte (sobrava uma faixa lisa)
+        if i.rgn.cx != 0 && !zoomed(i.owner) {
+            let (l, t, rr, _b) = insets(i);
+            let wr = win_rect(i.owner);
+            r.left = r.left.min(wr.left + l);
+            r.right = r.right.max(wr.right - rr);
+            r.top = r.top.min(wr.top + t);
+        }
+        return r;
+    }
+    let mut f = frame_rect(i.owner);
+    let sc = scale(i.owner);
+    let h = if i.bar_h != 0 { i.bar_h } else { (32.0 * sc) as i32 };
+    if i.capas {
+        f.left = i.capas_vis.left;
+        f.right = i.capas_vis.right;
+    }
+    RECT { left: f.left, top: f.top, right: f.right, bottom: f.top + h }
+}
+
+// ---- a faixa filha por DirectComposition. O Chrome e o Electron desenham tudo pela placa de vídeo: uma filha desenhada
+// pelo GDI ou em camadas não aparece neles. A faixa filha tem o próprio alvo de DirectComposition; o D3D11 e o
+// DirectComposition só são carregados na primeira faixa filha.
+struct DcDev {
+    d3d: ID3D11Device,
+    dev: IDCompositionDevice,
+}
+unsafe impl Send for DcDev {}
+static DC_DEV: Mutex<Option<DcDev>> = Mutex::new(None);
+static DC_TENTOU: AtomicBool = AtomicBool::new(false);
+fn dc_iniciar() -> bool {
+    let mut g = DC_DEV.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_some() {
+        return true;
+    }
+    if DC_TENTOU.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    unsafe {
+        let mut dev: Option<ID3D11Device> = None;
+        if D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None).is_err() {
+            dev = None;
+            if D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None).is_err() {
+                return false;
+            }
+        }
+        let Some(d3d) = dev else { return false };
+        let Ok(dx) = d3d.cast::<IDXGIDevice>() else { return false };
+        let Ok(cdev) = DCompositionCreateDevice::<_, IDCompositionDevice>(&dx) else { return false };
+        *g = Some(DcDev { d3d, dev: cdev });
+    }
+    true
+}
+/// o desenho (BGRA pré-multiplicado, de cima para baixo) na faixa filha
+pub fn dc_faixa(i: &mut Info, bits: *const core::ffi::c_void, ww: i32, hh: i32) -> bool {
+    if !dc_iniciar() {
+        return false;
+    }
+    let g = DC_DEV.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(d) = g.as_ref() else { return false };
+    unsafe {
+        let r = (|| -> Result<()> {
+            if i.dc_target.is_none() {
+                let t = d.dev.CreateTargetForHwnd(i.overlay, true)?;
+                let v = d.dev.CreateVisual()?;
+                t.SetRoot(&v)?;
+                i.dc_target = Some(t);
+                i.dc_visual = Some(v);
+            }
+            if i.dc_surface.is_none() || i.dc_w != ww || i.dc_h != hh {
+                i.dc_surface = None;
+                let s = d.dev.CreateSurface(ww as u32, hh as u32, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+                i.dc_w = ww;
+                i.dc_h = hh;
+                i.dc_visual.as_ref().unwrap().SetContent(&s)?;
+                i.dc_surface = Some(s);
+            }
+            let s = i.dc_surface.as_ref().unwrap();
+            let mut off = POINT::default();
+            let sf: IDXGISurface = s.BeginDraw(None, &mut off)?;
+            let mut ok = false;
+            if let Ok(tx) = sf.cast::<ID3D11Texture2D>() {
+                if let Ok(cx) = d.d3d.GetImmediateContext() {
+                    let bx = D3D11_BOX { left: off.x as u32, top: off.y as u32, front: 0, right: (off.x + ww) as u32, bottom: (off.y + hh) as u32, back: 1 };
+                    cx.UpdateSubresource(&tx, 0, Some(&bx), bits, (ww * 4) as u32, 0);
+                    ok = true;
+                }
+            }
+            drop(sf);
+            s.EndDraw()?;
+            if ok {
+                d.dev.Commit()?;
+                Ok(())
+            } else {
+                Err(E_FAIL.into())
+            }
+        })();
+        r.is_ok()
+    }
+}
+pub fn dc_soltar(i: &mut Info) {
+    let g = DC_DEV.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(d) = g.as_ref() else { return };
+    i.dc_surface = None;
+    i.dc_visual = None;
+    if let Some(t) = i.dc_target.take() {
+        unsafe {
+            let _ = t.SetRoot(None);
+        }
+    }
+    i.dc_w = 0;
+    i.dc_h = 0;
+    unsafe {
+        let _ = d.dev.Commit();
+    }
+}
+/// as miniaturas ao vivo (DWM) da própria janela na faixa: o grupo movido e o ˅ do Chrome na ponta direita
+pub fn minis(i: &mut Info) {
+    unsafe {
+        if i.filho {
+            // faixa filha: o grupo e o ˅ vão desenhados nela (img_grupo/img_seta), sem miniatura
+            if i.th_grupo != 0 {
+                let _ = DwmUnregisterThumbnail(i.th_grupo);
+                i.th_grupo = 0;
+            }
+            if i.th_seta != 0 {
+                let _ = DwmUnregisterThumbnail(i.th_seta);
+                i.th_seta = 0;
+            }
+            return;
+        }
+        let ov = i.overlay;
+        if ov.0.is_null() {
+            return;
+        }
+        let r = bar_rect(i);
+        let f = frame_rect(i.owner);
+        let wr = win_rect(i.owner);
+        let owner = i.owner;
+        let put = |th: &mut isize, want: bool, src: RECT, dst: RECT| {
+            if !want {
+                if *th != 0 {
+                    let _ = DwmUnregisterThumbnail(*th);
+                    *th = 0;
+                }
+                return;
+            }
+            if *th == 0 {
+                match DwmRegisterThumbnail(ov, owner) {
+                    Ok(t) => *th = t,
+                    Err(_) => return,
+                }
+            }
+            let t = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTSOURCE | DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY, rcSource: src, rcDestination: dst, fVisible: TRUE, opacity: 255, fSourceClientAreaOnly: FALSE };
+            let _ = DwmUpdateThumbnailProperties(*th, &t);
+        };
+        let (fx, fy, ox, oy) = (f.left - wr.left, f.top - wr.top, f.left - r.left, f.top - r.top);
+        put(
+            &mut i.th_grupo,
+            i.chunk_w > 0,
+            RECT { left: fx + i.chunk_src, top: fy + i.chunk_top, right: fx + i.chunk_src + i.chunk_w, bottom: fy + i.chunk_top + i.chunk_h },
+            RECT { left: ox + i.chunk_dst, top: oy + i.chunk_top, right: ox + i.chunk_dst + i.chunk_w, bottom: oy + i.chunk_top + i.chunk_h },
+        );
+        let ww = r.right - r.left;
+        let m = (8.0 * scale(owner)).round() as i32;
+        put(
+            &mut i.th_seta,
+            i.seta_w > 0,
+            RECT { left: fx + i.seta_x, top: fy + i.seta_y, right: fx + i.seta_x + i.seta_w, bottom: fy + i.seta_y + i.seta_h },
+            RECT { left: ww - m - i.seta_w, top: oy + i.seta_y, right: ww - m, bottom: oy + i.seta_y + i.seta_h },
+        );
+    }
+}
+pub fn desenha_nossas_na_foto(h: HWND, dc: HDC) {
+    let Some(i) = info_of(h) else { return };
+    if i.owner != h || i.custom {
+        return;
+    }
+    let wr = win_rect(h);
+    unsafe {
+        // o mod tira o recorte com um arco fixo de 8 px e põe o resto opaco: os quatro cantos levam a cor da janela ali
+        // antes da moldura (que desenha o arco por cima)
+        let mut bx = RECT::default();
+        if !zoomed(h) && GetWindowRgnBox(h, &mut bx) != GDI_REGION_TYPE(0) {
+            let s = sq_ext(corner_radius(h) as f32, (bx.right - bx.left) as f32 / 2.0, (bx.bottom - bx.top) as f32 / 2.0).ceil() as i32 + 1;
+            let cap = cap_color(i);
+            let cor = [cap, cap, if i.bottom[0] != CLR_INVALID { i.bottom[0] } else { cap }, if i.bottom[1] != CLR_INVALID { i.bottom[1] } else { cap }];
+            let q = [
+                RECT { left: bx.left, top: bx.top, right: bx.left + s, bottom: bx.top + s },
+                RECT { left: bx.right - s, top: bx.top, right: bx.right, bottom: bx.top + s },
+                RECT { left: bx.left, top: bx.bottom - s, right: bx.left + s, bottom: bx.bottom },
+                RECT { left: bx.right - s, top: bx.bottom - s, right: bx.right, bottom: bx.bottom },
+            ];
+            for k in 0..4 {
+                let br = CreateSolidBrush(COLORREF(cor[k]));
+                FillRect(dc, &q[k], br);
+                let _ = DeleteObject(br);
+            }
+        }
+        desenha_foto(dc, i.corner[0], &i.foto_moldura, i.foto_moldura_sz, &wr);
+        desenha_foto(dc, i.overlay, &i.foto_barra, i.foto_barra_sz, &wr);
+    }
+}
+unsafe fn geo(build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry> {
+    let f = fab()?;
+    let g = f.d2d.CreatePathGeometry().ok()?;
+    let sk = g.Open().ok()?;
+    build(&sk);
+    sk.Close().ok()?;
+    Some(g)
+}
+fn arc(x: f32, y: f32, r: f32) -> D2D1_ARC_SEGMENT {
+    D2D1_ARC_SEGMENT { point: pt(x, y), size: D2D_SIZE_F { width: r, height: r }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL }
+}
+pub fn window_text(h: HWND) -> String {
+    let mut t = [0u16; 256];
+    let n = unsafe { GetWindowTextW(h, &mut t) };
+    String::from_utf16_lossy(&t[..n.max(0) as usize])
+}
+/// desenha a faixa (janela em camadas, alfa por pixel; ou a faixa filha por DirectComposition)
+pub fn paint(i: &mut Info) {
+    let Some(f) = fab() else { return };
+    if i.overlay.0.is_null() {
+        return;
+    }
+    let r = bar_rect(i);
+    let (w_, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+    let sc = scale(i.owner);
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(screen);
+        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w_, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            // sem memória para a imagem: pinta na próxima
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            return;
+        };
+        let old = SelectObject(mem, bmp);
+        let props = D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT, pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0 * sc, dpiY: 96.0 * sc, ..Default::default() };
+        if let Ok(dcrt) = f.d2d.CreateDCRenderTarget(&props) {
+            let brc = RECT { left: 0, top: 0, right: w_, bottom: h };
+            let _ = dcrt.BindDC(mem, &brc);
+            let rt: ID2D1RenderTarget = dcrt.cast().unwrap();
+            rt.BeginDraw();
+            rt.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
+            if let Ok(b) = rt.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None) {
+                paint_conteudo(i, &rt, &b, &r, w_ as f32 / sc, h as f32 / sc, sc);
+            }
+            let _ = rt.EndDraw(None, None);
+        }
+        let (dst, src, sz) = (POINT { x: r.left, y: r.top }, POINT { x: 0, y: 0 }, SIZE { cx: w_, cy: h });
+        let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+        if i.filho {
+            // filha: o desenho pela composição; o lugar (na área do app) e o topo entre as filhas dele pelo SetWindowPos
+            let mut c = dst;
+            let _ = ScreenToClient(i.owner, &mut c);
+            let _ = GdiFlush();
+            if !bits.is_null() {
+                dc_faixa(i, bits, w_, h);
+            }
+            // só quando muda de lugar/tamanho ou não está no topo das filhas (a cada movimento o app redesenhava à toa)
+            let cur = win_rect(i.overlay);
+            let mut cc = POINT { x: cur.left, y: cur.top };
+            let _ = ScreenToClient(i.owner, &mut cc);
+            if cc.x != c.x || cc.y != c.y || cur.right - cur.left != w_ || cur.bottom - cur.top != h || GetWindow(i.owner, GW_CHILD).unwrap_or_default() != i.overlay {
+                let _ = SetWindowPos(i.overlay, HWND_TOP, c.x, c.y, w_, h, SWP_NOACTIVATE);
+            }
+            // a faixa filha só onde ela desenha (PR #263). O Chromium desenha a linha das abas numa filha IRMÃ
+            // ("Intermediate D3D Window"), e o Windows corta da irmã de baixo o que a filha de cima cobre: a faixa da
+            // largura toda deixava a linha inteira escura (Edge: abas ou a barra de endereço sumidas). Agora a região é
+            // só o canto dos botões do Mac, o canto dos botões do app e as cópias (grupo, seta); o resto é do app.
+            if i.custom {
+                let f = frame_rect(i.owner);
+                let (ox, oy) = (f.left - r.left, f.top - r.top);
+                let rg = CreateRectRgn(0, 0, w_.min((patch_left(i) * sc).ceil() as i32), h);
+                let add = |l: i32, t: i32, rr: i32, bb: i32| {
+                    let (l, t, rr, bb) = (l.max(0), t.max(0), rr.min(w_), bb.min(h));
+                    if rr <= l || bb <= t {
+                        return;
+                    }
+                    let p = CreateRectRgn(l, t, rr, bb);
+                    let _ = CombineRgn(rg, rg, p, RGN_OR);
+                    let _ = DeleteObject(p);
+                };
+                add(w_ - (patch_r(i) * sc).ceil() as i32, 0, w_, if i.bar_h > 0 { h.min(i.bar_h) } else { h }); // a da direita: só a linha das abas
+                if i.chunk_w > 0 {
+                    add(ox + i.chunk_dst, oy + i.chunk_top, ox + i.chunk_dst + i.chunk_w, oy + i.chunk_top + i.chunk_h);
+                }
+                if i.seta_w > 0 {
+                    let x0 = w_ - (8.0 * sc).round() as i32 - i.seta_w;
+                    add(x0, oy + i.seta_y, x0 + i.seta_w, oy + i.seta_y + i.seta_h);
+                }
+                if i.gr_w > 0 {
+                    let x0 = w_ - (10.0 * sc).round() as i32 - i.gr_w;
+                    add(x0, oy + i.gr_top, x0 + i.gr_w, oy + i.gr_top + i.gr_h);
+                }
+                let old = CreateRectRgn(0, 0, 0, 0);
+                let same = GetWindowRgn(i.overlay, old) != GDI_REGION_TYPE(0) && EqualRgn(old, rg).as_bool();
+                let _ = DeleteObject(old);
+                if same {
+                    let _ = DeleteObject(rg);
+                } else {
+                    let _ = SetWindowRgn(i.overlay, rg, true); // o Windows fica com a região
+                }
+            }
+            if !i.minis.0.is_null() {
+                let _ = SetWindowPos(i.minis, None, dst.x, dst.y, w_, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+        } else {
+            let _ = UpdateLayeredWindow(i.overlay, screen, Some(&dst), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
+            let _ = GdiFlush();
+            if !bits.is_null() {
+                i.foto_barra = std::slice::from_raw_parts(bits as *const u32, (w_ * h) as usize).to_vec();
+                i.foto_barra_sz = sz;
+            }
+        }
+        if i.custom {
+            minis(i);
+        }
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+    }
+}
+unsafe fn line(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush, x1: f32, y1: f32, x2: f32, y2: f32, w_: f32) {
+    rt.DrawLine(pt(x1, y1), pt(x2, y2), b, w_, None);
+}
+/// o conteúdo da faixa (pt): o fundo da barra própria, o metal do Leopard, a barra das janelas pela placa de vídeo, os
+/// três botões e o título
+unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush, r: &RECT, ww: f32, hh: f32, sc: f32) {
+    let Some(f) = fab() else { return };
+    let owner = i.owner;
+    if i.custom {
+        // fundo da cor da barra do app atrás dos botões do Mac, e por cima dos botões do app (cantos da janela)
+        let fill = |c: u32, rr_: RectF, left_corner: bool| {
+            b.SetColor(&cor_d2d(c, 1.0));
+            // maximizada: canto reto; com as capas, o raio do Finder
+            let rad = if zoomed(owner) {
+                0.0
+            } else if i.capas {
+                corner_radius(owner) as f32 / sc
+            } else if leopard::on() {
+                4.0
+            } else {
+                8.0
+            };
+            let sqc = i.capas && rad > 0.0;
+            let e = if sqc { sq_ext(rad, 1e6, hh) } else { rad };
+            if let Some(g) = geo(|sk| {
+                if left_corner {
+                    sk.BeginFigure(pt(rr_.left, rr_.bottom), D2D1_FIGURE_BEGIN_FILLED);
+                    sk.AddLine(pt(rr_.left, rr_.top + e));
+                    if sqc {
+                        sq_canto(sk, rr_.left + e, rr_.top + e, e, false);
+                    } else {
+                        sk.AddArc(&arc(rr_.left + rad, rr_.top, rad));
+                    }
+                    sk.AddLine(pt(rr_.right, rr_.top));
+                    sk.AddLine(pt(rr_.right, rr_.bottom));
+                } else {
+                    sk.BeginFigure(pt(rr_.left, rr_.bottom), D2D1_FIGURE_BEGIN_FILLED);
+                    sk.AddLine(pt(rr_.left, rr_.top));
+                    sk.AddLine(pt(rr_.right - e, rr_.top));
+                    if sqc {
+                        sq_canto(sk, rr_.right - e, rr_.top + e, e, true);
+                    } else {
+                        sk.AddArc(&arc(rr_.right, rr_.top + rad, rad));
+                    }
+                    sk.AddLine(pt(rr_.right, rr_.bottom));
+                }
+                sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }) {
+                rt.FillGeometry(&g, b, None);
+            }
+        };
+        fill(i.left_color, rf(0.0, 0.0, patch_left(i), hh), true);
+        fill(i.right_color, rf(ww - patch_r(i), 0.0, ww, hh), false);
+        if i.filho {
+            // o grupo movido e o ˅ (cópias da foto do app), no lugar deles na faixa
+            let fr = frame_rect(owner);
+            let (ox, oy) = ((fr.left - r.left) as f32 / sc, (fr.top - r.top) as f32 / sc);
+            // realce do mouse: o app não acende o botão com o mouse repassado por mensagem; a faixa põe um véu claro
+            let dark_ = i.dark;
+            let img = |px: &[u32], iw: i32, ih: i32, dx: f32, dy: f32, realce: bool| {
+                if iw <= 0 || ih <= 0 || px.len() != (iw * ih) as usize {
+                    return;
+                }
+                let bp = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0 * sc, dpiY: 96.0 * sc };
+                let Ok(bm) = rt.CreateBitmap(D2D_SIZE_U { width: iw as u32, height: ih as u32 }, Some(px.as_ptr() as *const _), (iw * 4) as u32, &bp) else { return };
+                rt.DrawBitmap(&bm, Some(&rf(dx, dy, dx + iw as f32 / sc, dy + ih as f32 / sc)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
+                if realce && iw as f32 / sc <= 44.0 {
+                    b.SetColor(&if dark_ { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.07) });
+                    rt.FillRoundedRectangle(&rr(rf(dx + 1.0, dy + 1.0, dx + iw as f32 / sc - 1.0, dy + ih as f32 / sc - 1.0), 6.0, 6.0), b);
+                }
+            };
+            if i.chunk_w > 0 {
+                img(&i.img_grupo, i.chunk_w, i.chunk_h, ox + i.chunk_dst as f32 / sc, oy + i.chunk_top as f32 / sc, false);
+            }
+            if i.seta_w > 0 {
+                img(&i.img_seta, i.seta_w, i.seta_h, ww - 8.0 - i.seta_w as f32 / sc, oy + i.seta_y as f32 / sc, i.sobre == 2);
+            }
+            if i.gr_w > 0 {
+                img(&i.img_grupo_r, i.gr_w, i.gr_h, ww - 10.0 - i.gr_w as f32 / sc, oy + i.gr_top as f32 / sc, i.sobre == 3);
+            }
+        }
+        if i.capas && !zoomed(owner) {
+            // o fio da borda do DWM, que as faixas cobrem nos lados
+            let fundo = GetPropW(owner, w!("MacJanelaFundo")).0 as isize;
+            let dk = if fundo != 0 { fundo == 2 } else { dark() };
+            b.SetColor(&if dk { col(0x4A as f32 / 255.0, 0x4A as f32 / 255.0, 0x4D as f32 / 255.0, 1.0) } else { col(0xC2 as f32 / 255.0, 0xC2 as f32 / 255.0, 0xC5 as f32 / 255.0, 1.0) });
+            let rr_ = corner_radius(owner) as f32 / sc;
+            let (o, lw) = (0.5 / sc, 1.0 / sc);
+            let ef = sq_ext(rr_, 1e6, hh);
+            let ei = (ef - o).max(0.0); // o fio corre meio pixel por dentro
+            for side in 0..2 {
+                let pl = patch_left(i);
+                let pr = patch_r(i);
+                if let Some(g) = geo(|sk| {
+                    if side == 0 {
+                        sk.BeginFigure(pt(o, hh), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sk.AddLine(pt(o, ef));
+                        sq_canto(sk, ef, ef, ei, false);
+                        sk.AddLine(pt(pl, o));
+                    } else {
+                        sk.BeginFigure(pt(ww - pr, o), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sk.AddLine(pt(ww - ef, o));
+                        sq_canto(sk, ww - ef, ef, ei, true);
+                        sk.AddLine(pt(ww - o, hh));
+                    }
+                    sk.EndFigure(D2D1_FIGURE_END_OPEN);
+                }) {
+                    rt.DrawGeometry(&g, b, lw, None);
+                }
+            }
+        }
+    }
+    // Leopard: a barra de título padrão vira o metal cinza do 10.5 de ponta a ponta (com os cantos de cima da janela)
+    let u = unified_bar(owner);
+    let leo = leopard::on() && !i.custom && !i.tool && u == 0;
+    if leo {
+        leopard::metal(rt, rf(0.0, 0.0, ww, hh), i.active, i.dark, true, if zoomed(owner) { 0.0 } else { corner_radius(owner) as f32 / sc });
+    } else if !i.custom && !i.tool && u == 0 && pinta_barra_na_faixa(owner) {
+        // janela que desenha tudo pela placa de vídeo (Windows Terminal, GTK): a barra que o PaintNC pinta não aparece e,
+        // com o recorte, ficava transparente (issues #20 e #26): a cor da barra vai aqui, com os cantos de cima
+        b.SetColor(&cor_d2d(cap_color(i), 1.0));
+        let rad = if zoomed(owner) { 0.0 } else { corner_radius(owner) as f32 / sc };
+        rt.PushAxisAlignedClip(&rf(0.0, 0.0, ww, hh), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if i.capas && rad > 0.0 {
+            let e = sq_ext(rad, 1e6, hh + rad);
+            if let Some(g) = geo(|sk| {
+                sk.BeginFigure(pt(0.0, hh + 1.0), D2D1_FIGURE_BEGIN_FILLED);
+                sk.AddLine(pt(0.0, e));
+                sq_canto(sk, e, e, e, false);
+                sk.AddLine(pt(ww - e, 0.0));
+                sq_canto(sk, ww - e, e, e, true);
+                sk.AddLine(pt(ww, hh + 1.0));
+                sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }) {
+                rt.FillGeometry(&g, b, None);
+            }
+        } else {
+            rt.FillRoundedRectangle(&rr(rf(0.0, 0.0, ww, hh + rad + 1.0), rad, rad), b);
+        }
+        rt.PopAxisAlignedClip();
+    }
+    // os três botões no tamanho padrão do projeto: 14 pt, 23 pt entre centros
+    let on = semaforo::pick([col(1.0, 0.373, 0.341, 1.0), col(0.996, 0.737, 0.18, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill);
+    let st = i.style as u32;
+    let can = [true, st & WS_MINIMIZEBOX.0 != 0, st & WS_MAXIMIZEBOX.0 != 0];
+    let (lx0, lpitch, lr) = lights_layout(i);
+    for k in 0..3 {
+        let c = pt(lx0 + k as f32 * lpitch, lights_y(i, hh));
+        let lit = (i.active || i.hover_lights) && can[k];
+        b.SetColor(&if lit {
+            on[k]
+        } else if i.dark {
+            col(1.0, 1.0, 1.0, 0.22)
+        } else {
+            col(0.0, 0.0, 0.0, 0.18)
+        });
+        rt.FillEllipse(&ell(c, lr, lr), b);
+        semaforo::gloss(rt, c, lr, b);
+        b.SetColor(&col(0.0, 0.0, 0.0, 0.12));
+        rt.DrawEllipse(&ell(c, lr - 0.25, lr - 0.25), b, 0.5, None);
+        if !i.hover_lights || !can[k] {
+            continue;
+        }
+        b.SetColor(&col(0.0, 0.0, 0.0, 0.55));
+        let a = 2.6;
+        if k == 0 {
+            line(rt, b, c.x - a, c.y - a, c.x + a, c.y + a, 1.2);
+            line(rt, b, c.x - a, c.y + a, c.x + a, c.y - a, 1.2);
+        } else if k == 1 {
+            line(rt, b, c.x - 3.2, c.y, c.x + 3.2, c.y, 1.3);
+        } else if tema_tahoe() && !i.tool {
+            // Tahoe: setas diagonais da tela cheia (o "+" é a variante do ⌥)
+            let (s, o) = (3.6f32, 0.6f32);
+            if let Some(g) = geo(|sk| {
+                sk.BeginFigure(pt(c.x - s, c.y - s), D2D1_FIGURE_BEGIN_FILLED);
+                sk.AddLine(pt(c.x + s - o * 2.0, c.y - s));
+                sk.AddLine(pt(c.x - s, c.y + s - o * 2.0));
+                sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sk.BeginFigure(pt(c.x + s, c.y + s), D2D1_FIGURE_BEGIN_FILLED);
+                sk.AddLine(pt(c.x - s + o * 2.0, c.y + s));
+                sk.AddLine(pt(c.x + s, c.y - s + o * 2.0));
+                sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }) {
+                rt.FillGeometry(&g, b, None);
+            }
+        } else {
+            line(rt, b, c.x - 3.2, c.y, c.x + 3.2, c.y, 1.3);
+            line(rt, b, c.x, c.y - 3.2, c.x, c.y + 3.2, 1.3);
+        }
+    }
+    // título centralizado
+    let t = window_text(owner);
+    let tw = w(&t);
+    if i.tool && !t.is_empty() {
+        if let Some(tf) = &f.tf_tool {
+            // plug-in: título cinza, menor, no meio
+            b.SetColor(&col(1.0, 1.0, 1.0, if i.active { 0.62 } else { 0.38 }));
+            rt.DrawText(&tw, tf, &rf(70.0, 0.0, ww - 70.0, hh), b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    } else if !t.is_empty() && !i.custom && !(semaforo::aqua() && own_app()) {
+        // macOS 27: os apps do sistema não mostram o título
+        if let Some(tf) = &f.tf {
+            let tfl = if leo { f.tf_leo.as_ref().unwrap_or(tf) } else { tf };
+            if leo && !i.dark {
+                // Leopard: o título em relevo (sombra branca 1 pt abaixo)
+                b.SetColor(&col(1.0, 1.0, 1.0, if i.active { 0.55 } else { 0.35 }));
+                rt.DrawText(&tw, tfl, &rf(80.0, 1.0, ww - 80.0, hh + 1.0), b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            }
+            b.SetColor(&if i.dark { col(1.0, 1.0, 1.0, if i.active { 0.86 } else { 0.42 }) } else { col(0.0, 0.0, 0.0, if i.active { 0.85 } else { 0.40 }) });
+            rt.DrawText(&tw, tfl, &rf(80.0, 0.0, ww - 80.0, hh), b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+}
+pub fn hit_light(i: &mut Info, client_pt: POINT) -> i32 {
+    let sc = scale(i.owner);
+    let r = bar_rect(i);
+    let hh = (r.bottom - r.top) as f32 / sc;
+    let (x, y) = (client_pt.x as f32 / sc, client_pt.y as f32 / sc);
+    let (lx0, lpitch, _) = lights_layout(i); // mesmas posições do desenho
+    (0..3).find(|&k| (x - (lx0 + k as f32 * lpitch)).abs() <= 9.0 && (y - lights_y(i, hh)).abs() <= 8.0).unwrap_or(-1)
+}
+/// bordas invisíveis de redimensionar (fora da parte visível da janela), em px da janela: (l, t, r, b)
+pub fn frame_insets(h: HWND) -> (i32, i32, i32, i32) {
+    let wr = win_rect(h);
+    unsafe {
+        let aware = GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) != DPI_AWARENESS_UNAWARE;
+        let mut fb = RECT::default();
+        if aware && DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut fb as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_ok() {
+            return (fb.left - wr.left, fb.top - wr.top, wr.right - fb.right, wr.bottom - fb.bottom);
+        }
+        let dpi = GetDpiForWindow(h);
+        let b = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        (b, 0, b, b)
+    }
+}
+/// cantos mais arredondados que os 8 px do Windows: rente à área do app nos lados e embaixo; em cima, a barra inteira
+/// (barra padrão) ou nada (barra própria)
+pub fn insets(i: &mut Info) -> (i32, i32, i32, i32) {
+    let wr = win_rect(i.owner);
+    if i.custom {
+        let f = frame_rect(i.owner);
+        return (f.left - wr.left, f.top - wr.top, wr.right - f.right, wr.bottom - f.bottom);
+    }
+    let c = client_origin(i.owner);
+    let cr = client_rect(i.owner);
+    let (mut l, mut rr_, mut b) = (c.x - wr.left, wr.right - (c.x + cr.right), wr.bottom - (c.y + cr.bottom));
+    let t = if i.custom || controles::is_alert(i.owner) {
+        c.y - wr.top
+    } else if zoomed(i.owner) {
+        l
+    } else {
+        0
+    };
+    // tamanho fixo (diálogos) e janelas de plug-in: o retângulo inteiro vira a janela
+    if !i.custom && !i.tool && get_style(i.owner) as u32 & WS_THICKFRAME.0 == 0 && !zoomed(i.owner) {
+        l = 0;
+        rr_ = 0;
+        b = 0;
+    }
+    (l, t, rr_, b)
+}
+// ---- cor da barra lembrada por programa (HKCU\Software\ShellProprio\MacJanela\Cores): a janela já abre na cor certa
+pub const COLORS_KEY: PCWSTR = w!("Software\\ShellProprio\\MacJanela\\Cores");
+pub fn exe_name() -> String {
+    let mut p = [0u16; 260];
+    let n = unsafe { GetModuleFileNameW(None, &mut p) } as usize;
+    let s = String::from_utf16_lossy(&p[..n]);
+    s.rsplit('\\').next().unwrap_or("").to_lowercase()
+}
+/// por janela: o programa e, nas janelas secundárias (com dono), o título
+pub fn color_key(h: HWND) -> String {
+    let mut k = exe_name();
+    if !h.0.is_null() && !owner_of(h).0.is_null() {
+        let t = window_text(h);
+        let t: String = t.chars().take(79).collect();
+        if !t.is_empty() {
+            k += &format!("|{t}");
+        }
+    }
+    k
+}
+pub fn saved_color(h: HWND) -> u32 {
+    let mut v = 0u32;
+    let mut cb = 4u32;
+    unsafe {
+        if RegGetValueW(HKEY_CURRENT_USER, COLORS_KEY, pc(&wz(&color_key(h))), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut cb)).is_ok() {
+            return v;
+        }
+    }
+    if !h.0.is_null() && !owner_of(h).0.is_null() {
+        return saved_color(HWND::default()); // diálogo novo: a do programa por enquanto
+    }
+    CLR_INVALID
+}
+/// grava em outra thread: escrever no Registro também espera o disco
+pub fn save_color(h: HWND, c: u32) {
+    let nome = color_key(h);
+    let _ = std::thread::Builder::new().spawn(move || unsafe {
+        let v = c.to_le_bytes();
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, COLORS_KEY, pc(&wz(&nome)), REG_DWORD.0, Some(v.as_ptr() as *const _), 4);
+    });
+}
+pub fn cap_color(i: &Info) -> u32 {
+    if i.cap != CLR_INVALID {
+        return i.cap;
+    }
+    if dark() {
+        rgb(0x2D, 0x2D, 0x2F)
+    } else {
+        rgb(0xE9, 0xE9, 0xEA)
+    }
+}
+/// com o recorte o Windows desenha a barra no estilo clássico: pintamos nós a área fora do programa, lisa, na cor da
+/// barra (os botões e o título vêm da faixa por cima)
+pub fn paint_nc(i: &Info) {
+    if i.custom || i.rgn.cx == 0 {
+        return;
+    }
+    let h = i.owner;
+    unsafe {
+        let dc = GetWindowDC(h);
+        if dc.is_invalid() {
+            return;
+        }
+        let wr = win_rect(h);
+        let c = client_origin(h);
+        let cr = client_rect(h);
+        let _ = ExcludeClipRect(dc, c.x - wr.left, c.y - wr.top, c.x - wr.left + cr.right, c.y - wr.top + cr.bottom);
+        let b = CreateSolidBrush(COLORREF(cap_color(i)));
+        let all = RECT { left: 0, top: 0, right: wr.right - wr.left, bottom: wr.bottom - wr.top };
+        FillRect(dc, &all, b);
+        let _ = DeleteObject(b);
+        ReleaseDC(h, dc);
+    }
+}
+/// tela cheia do próprio app (Ableton Ctrl+Shift+F, vídeos...): nada de cantos, contorno, faixa ou sombra, como no Mac
+pub fn fullscreen(h: HWND) -> bool {
+    if iconic(h) {
+        return false;
+    }
+    let cr = client_rect(h);
+    let a = client_origin(h);
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        let cobre = a.x <= m.left && a.y <= m.top && a.x + cr.right >= m.right && a.y + cr.bottom >= m.bottom;
+        // maximizada: o Chrome entra no F11 a partir do maximizado; conta como tela cheia se cobre o monitor inteiro, além
+        // da área de trabalho
+        if zoomed(h) {
+            return cobre && mi.rcWork != mi.rcMonitor;
+        }
+        // Players e jogos entram em tela cheia sem tirar o estilo da barra de título (WS_CAPTION), então o estilo não
+        // exclui mais (issue #101): o que manda é cobrir o monitor inteiro. Uma janela com barra de verdade não chega a
+        // isso pelo caminho comum (a área de trabalho limita); quem se dimensiona assim quer a tela toda.
+        cobre
+    }
+}
+static OWN: AtomicI32 = AtomicI32::new(-1);
+/// um dos apps do próprio WacOS (WacOS*.exe): no macOS 27 a barra deles não tem título
+pub fn own_app() -> bool {
+    if OWN.load(Ordering::SeqCst) < 0 {
+        let mut p = [0u16; 260];
+        let n = unsafe { GetModuleFileNameW(None, &mut p) } as usize;
+        let s = String::from_utf16_lossy(&p[..n]);
+        let nome = s.rsplit('\\').next().unwrap_or("").to_lowercase();
+        OWN.store(nome.starts_with("wacos") as i32, Ordering::SeqCst);
+    }
+    OWN.load(Ordering::SeqCst) == 1
+}
+static G_GOLDEN: AtomicBool = AtomicBool::new(false);
+/// experimental (22/11/2026): só com barra_mac_propria=1
+static G_PROPRIA: AtomicBool = AtomicBool::new(false);
+static G_TAHOE: AtomicBool = AtomicBool::new(false);
+static LENDO_TEMA: AtomicBool = AtomicBool::new(false);
+static TEMA_AT: AtomicU32 = AtomicU32::new(0);
+/// o Chrome de teste conta como ligado: as provas continuam
+pub fn barra_propria() -> bool {
+    tema_tahoe();
+    G_PROPRIA.load(Ordering::SeqCst) || prova_abas()
+}
+pub fn tema_golden() -> bool {
+    tema_tahoe() && G_GOLDEN.load(Ordering::SeqCst)
+}
+/// espera o disco
+fn ler_tema() {
+    let Ok(ad) = std::env::var("APPDATA") else { return };
+    let Ok(buf) = std::fs::read(format!("{ad}\\Shell\\ajustes.txt")) else { return };
+    if buf.is_empty() {
+        return; // o Shell está gravando (arquivo vazio por um instante): fica o que valia
+    }
+    let n = buf.len().min(8191);
+    let s = String::from_utf8_lossy(&buf[..n]);
+    G_TAHOE.store(s.contains("liquid_glass=1"), Ordering::SeqCst);
+    G_GOLDEN.store(s.contains("golden_gate=1"), Ordering::SeqCst);
+    G_PROPRIA.store(s.contains("barra_mac_propria=1"), Ordering::SeqCst);
+    // o tema dos botões (semaforo.h com SEMAFORO_SEM_ESPERA): lido aqui, fora da thread da janela
+    semaforo::definir_externo(semaforo::ler_do_arquivo());
+}
+/// tema Tahoe (liquid_glass=1 no ajustes.txt do Shell), lido no máximo a cada 3 s fora da thread da janela
+pub fn tema_tahoe_f(force: bool) -> bool {
+    let now = tick() | 1;
+    let at = TEMA_AT.load(Ordering::SeqCst);
+    if at == 0 || force {
+        TEMA_AT.store(now, Ordering::SeqCst);
+        ler_tema();
+    } else if now.wrapping_sub(at) >= 3000 {
+        TEMA_AT.store(now, Ordering::SeqCst);
+        no_pool(ler_tema, &LENDO_TEMA);
+    }
+    G_TAHOE.load(Ordering::SeqCst)
+}
+pub fn tema_tahoe() -> bool {
+    tema_tahoe_f(false)
+}
+/// Tahoe e Golden Gate: 16 pt; Sequoia: 12 pt
+pub fn corner_radius(h: HWND) -> i32 {
+    ((if tema_tahoe() { 16.0 } else { 12.0 }) * scale(h)).round() as i32
+}
+/// moldura e prévia: transparentes para cliques. A moldura confere sozinha (timer) se a janela dela ainda existe, está
+/// visível e ainda a reconhece como moldura: senão some
+pub unsafe extern "system" fn corner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
+    crate::guarda(LRESULT(0), || {
+        if m == WM_NCHITTEST {
+            return LRESULT(HTTRANSPARENT as isize);
+        }
+        if m == WM_TIMER {
+            let target = HWND(comum::util::get_wlp(h, GWLP_USERDATA) as *mut _);
+            if target.0.is_null() {
+                return LRESULT(0);
+            }
+            // sem a marca "MacJanela" a janela já voltou ao Windows: sobravam 4 arcos brancos por fora dos cantos
+            if !IsWindow(target).as_bool() || GetPropW(target, w!("MacJanelaMoldura")).0 != h.0 || GetPropW(target, PROP).0.is_null() {
+                let _ = DestroyWindow(h);
+                return LRESULT(0);
+            }
+            if !IsWindowVisible(target).as_bool() || IsIconic(target).as_bool() {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+            return LRESULT(0);
+        }
+        DefWindowProcW(h, m, w_, l)
+    })
+}
+/// o contorno da janela, de cada tema (px da tela; larguras fracionárias viram meio-tom na borda)
+pub struct Borda {
+    pub out_w: f32,
+    pub out_a: f32,
+    pub in_w: f32,
+    pub in_a: f32,
+    pub id: i32,
+}
+pub fn borda_do_tema(dark: bool, sc: f32) -> Borda {
+    if leopard::on() {
+        return Borda { out_w: 1.0, out_a: if dark { 0.60 } else { 0.38 }, in_w: 0.0, in_a: 0.0, id: 3 };
+    }
+    if tema_golden() {
+        return Borda { out_w: (0.5 * sc).clamp(0.75, 1.0), out_a: if dark { 0.95 } else { 0.20 }, in_w: if dark { sc } else { 0.0 }, in_a: if dark { 0.10 } else { 0.0 }, id: 2 };
+    }
+    Borda { out_w: 1.0, out_a: if dark { 0.55 } else { 0.22 }, in_w: 1.0, in_a: if dark { 0.16 } else { 0.0 }, id: if tema_tahoe() { 1 } else { 0 } }
+}
+pub fn hide_corners(i: &mut Info) {
+    for c in i.corner {
+        if !c.0.is_null() {
+            unsafe {
+                let _ = ShowWindow(c, SW_HIDE);
+            }
+        }
+    }
+    if i.capas {
+        i.capas = false;
+        i.capas_at = 0;
+    }
+}
+/// a moldura por cima da janela (camadas, transparente para cliques, do tamanho da parte visível + 1 px): o arco dos
+/// cantos suavizado na cor da própria janela ali e o contorno do Mac (só as faixas das bordas são calculadas)
+pub fn update_corners(i: &mut Info, vis: RECT) {
+    let h = i.owner;
+    // GTK: a moldura é quem pinta as bordas; escondida no arraste, os lados ficavam transparentes
+    if i.rgn.cx == 0 || (i.moving && !(!i.custom && pinta_barra_na_faixa(h))) || !visible(h) || iconic(h) || zoomed(h) || fullscreen(h) {
+        hide_corners(i);
+        return;
+    }
+    let r = corner_radius(h);
+    let (hw0, hh0) = ((vis.right - vis.left) as f32 / 2.0, (vis.bottom - vis.top) as f32 / 2.0);
+    let s = sq_ext(r as f32, hw0, hh0).ceil() as i32 + 2;
+    // GTK e quem desenha pela placa de vídeo: as bordas que o PaintNC pinta também não aparecem; a moldura pinta na cor
+    // da barra e a tela nem é lida
+    let nc_pinta = !i.custom && pinta_barra_na_faixa(h);
+    // cada GetPixel da tela espera o compositor (~5 ms): a cor dos cantos é lida no máximo 4 vezes por segundo
+    let agora = tick() | 1;
+    let le = i.cor_canto_at == 0 || agora.wrapping_sub(i.cor_canto_at) >= 250;
+    if le {
+        i.cor_canto_at = agora;
+    }
+    unsafe {
+        let screen = if le { GetDC(None) } else { HDC::default() };
+        if le && !nc_pinta {
+            for k in 0..2 {
+                let p = POINT { x: if k == 1 { vis.right - 4 } else { vis.left + 3 }, y: vis.bottom - s - 2 };
+                let at = WindowFromPoint(p);
+                if !at.0.is_null() && GetAncestor(at, GA_ROOT) == h {
+                    let c = GetPixel(screen, p.x, p.y).0;
+                    if c != CLR_INVALID {
+                        i.bottom[k] = c;
+                    }
+                }
+            }
+        }
+        if nc_pinta {
+            let c = cap_color(i);
+            i.bottom = [c, c];
+        }
+        // em cima, cada canto com a cor dele quando é o app que desenha ali (barra unificada dos apps do WacOS)
+        if le {
+            for k in 0..2 {
+                i.topc[k] = CLR_INVALID;
+                if unified_bar(h) == 0 {
+                    continue;
+                }
+                let p = POINT { x: if k == 1 { vis.right - 4 } else { vis.left + 3 }, y: vis.top + s + 2 };
+                let at = WindowFromPoint(p);
+                if !at.0.is_null() && GetAncestor(at, GA_ROOT) == h {
+                    i.topc[k] = GetPixel(screen, p.x, p.y).0;
+                }
+            }
+        }
+        if !screen.is_invalid() {
+            ReleaseDC(None, screen);
+        }
+        if !i.corner[0].0.is_null() && !IsWindow(i.corner[0]).as_bool() {
+            i.corner[0] = HWND::default(); // a moldura se fechou sozinha (corner_proc)
+            i.corner_key = [0; 10];
+        }
+        if i.corner[0].0.is_null() {
+            let mut wc = WNDCLASSW::default();
+            if GetClassInfoW(g_mod(), w!("MacJanelaCanto"), &mut wc).is_err() {
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(corner_proc), hInstance: g_mod(), lpszClassName: w!("MacJanelaCanto"), ..Default::default() });
+            }
+            let fw = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("MacJanelaCanto"), w!(""), WS_POPUP, 0, 0, 1, 1, h, None, g_mod(), None).unwrap_or_default();
+            if fw.0.is_null() {
+                return;
+            }
+            comum::util::set_wlp(fw, GWLP_USERDATA, h.0 as isize);
+            let _ = SetPropW(h, w!("MacJanelaMoldura"), HANDLE(fw.0));
+            SetTimer(fw, 1, 500, None);
+            i.corner[0] = fw;
+        }
+        let fw = i.corner[0];
+        const M: i32 = 1; // margem para o contorno de fora
+        let (ww, hh) = (vis.right - vis.left + 2 * M, vis.bottom - vis.top + 2 * M);
+        if ww <= 2 * s || hh <= 2 * s || ww > 16384 || hh > 16384 {
+            hide_corners(i);
+            return;
+        }
+        // nada mudou além do lugar: só move (antes refazia a cada 1,5 s um bitmap do tamanho da janela inteira)
+        let pos = POINT { x: vis.left - M, y: vis.top - M };
+        let top = cap_color(i);
+        let bd = borda_do_tema(i.dark, scale(h));
+        let key = [ww as u32, hh as u32, r as u32, top, i.bottom[0], i.bottom[1], i.dark as u32, i.topc[0], i.topc[1], bd.id as u32];
+        if key == i.corner_key && IsWindowVisible(fw).as_bool() {
+            let _ = UpdateLayeredWindow(fw, None, Some(&pos), None, None, None, COLORREF(0), None, UPDATE_LAYERED_WINDOW_FLAGS(0));
+            return;
+        }
+        i.corner_key = [0; 10]; // só vale depois de desenhar de verdade
+        let mem = CreateCompatibleDC(None);
+        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: ww, biHeight: -hh, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(mem);
+            return;
+        }; // começa zerado (transparente)
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (ww * hh) as usize);
+        let (outer_a, inner_a, out_w, in_w) = (bd.out_a, bd.in_a, bd.out_w, bd.in_w);
+        let (hw, hh2) = ((vis.right - vis.left) as f32 / 2.0, (vis.bottom - vis.top) as f32 / 2.0);
+        let (cxm, cym) = (M as f32 + hw, M as f32 + hh2);
+        let perfil = perfil_para(r as f32, hw, hh2);
+        let cov = |d: f32| (0.5 - d).clamp(0.0, 1.0); // fração do pixel com distância <= 0
+        let mut cl = RECT::default(); // área do app (fora dela, abaixo da barra, é borda: pintada quando nc_pinta)
+        if nc_pinta {
+            let _ = GetClientRect(h, &mut cl);
+            let mut pts = [POINT { x: cl.left, y: cl.top }, POINT { x: cl.right, y: cl.bottom }];
+            MapWindowPoints(h, None, &mut pts);
+            cl = RECT { left: pts[0].x - (vis.left - M), top: pts[0].y - (vis.top - M), right: pts[1].x - (vis.left - M), bottom: pts[1].y - (vis.top - M) };
+        }
+        let (topc, bottomc) = (i.topc, i.bottom);
+        let mut pixel = |x: i32, y: i32| {
+            let (d, qx, qy) = sq_sdf(x as f32 + 0.5 - cxm, y as f32 + 0.5 - cym, hw, hh2, perfil.as_ref()); // < 0 dentro
+            let (mut rr_, mut gg, mut bb, mut aa) = (0f32, 0f32, 0f32, 0f32); // pré-multiplicado
+            let mut over = |cr: f32, cg: f32, cb: f32, a: f32| {
+                rr_ = cr * a + rr_ * (1.0 - a);
+                gg = cg * a + gg * (1.0 - a);
+                bb = cb * a + bb * (1.0 - a);
+                aa = a + aa * (1.0 - a);
+            };
+            if nc_pinta && d < 0.5 && y >= cl.top && (x < cl.left || x >= cl.right || y >= cl.bottom) {
+                over(get_r(top) as f32 / 255.0, get_g(top) as f32 / 255.0, get_b(top) as f32 / 255.0, cov(d));
+            }
+            // arco suavizado: só nos cantos, na faixa junto ao arco (o recorte corta um pouco por dentro)
+            if qx > 0.0 && qy > 0.0 && d > -2.5 {
+                let lado = (x >= ww / 2) as usize;
+                let mut c = if y < hh / 2 { if topc[lado] != CLR_INVALID { topc[lado] } else { top } } else { bottomc[lado] };
+                if c == CLR_INVALID {
+                    c = top;
+                }
+                over(get_r(c) as f32 / 255.0, get_g(c) as f32 / 255.0, get_b(c) as f32 / 255.0, cov(d));
+            }
+            if inner_a > 0.0 {
+                over(1.0, 1.0, 1.0, inner_a * (cov(d) - cov(d + in_w))); // brilho: por dentro da borda
+            }
+            over(0.0, 0.0, 0.0, outer_a * (cov(d - out_w) - cov(d))); // contorno: por fora
+            if aa <= 0.0 {
+                return;
+            }
+            px[(y * ww + x) as usize] = ((aa * 255.0).round() as u32) << 24 | ((rr_ * 255.0).round() as u32) << 16 | ((gg * 255.0).round() as u32) << 8 | (bb * 255.0).round() as u32;
+        };
+        let mut band = s + M + 1;
+        if nc_pinta {
+            band = band.max(cl.left.max(ww - cl.right).max(hh - cl.bottom) + 1);
+        }
+        for y in 0..hh {
+            if y < band || y >= hh - band {
+                for x in 0..ww {
+                    pixel(x, y);
+                }
+            } else {
+                for x in 0..band.min(ww) {
+                    pixel(x, y);
+                }
+                for x in (ww - band).max(0)..ww {
+                    pixel(x, y);
+                }
+            }
+        }
+        let old = SelectObject(mem, bmp);
+        let (zero, size) = (POINT { x: 0, y: 0 }, SIZE { cx: ww, cy: hh });
+        let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+        if UpdateLayeredWindow(fw, None, Some(&pos), Some(&size), mem, Some(&zero), COLORREF(0), Some(&bf), ULW_ALPHA).is_ok() {
+            i.corner_key = key;
+        }
+        let _ = GdiFlush();
+        i.foto_moldura = px.to_vec();
+        i.foto_moldura_sz = size;
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(mem);
+        if !IsWindowVisible(fw).as_bool() {
+            let _ = ShowWindow(fw, SW_SHOWNOACTIVATE);
+            keep_above(i); // nasce no topo da tela: desce para junto da janela
+        }
+    }
+}
+/// janela de abrir/salvar que o Shell está trocando pelo Finder (marcada por ele): nada nosso aparece em volta dela
+pub fn taken_by_shell(h: HWND) -> bool {
+    !unsafe { GetPropW(h, w!("ShellDialogoPorFora")) }.0.is_null()
+}
+/// sombra na parte visível (com o recorte, sem a borda invisível); os cantos suaves vão junto. Apps de barra própria:
+/// o canto é o do DWM, sem nada por cima (as capas saíram em 22/11/2026)
+pub fn update_shadow(i: &mut Info) {
+    if i.transit {
+        return; // ampliando: nada em volta da janela escondida
+    }
+    unsafe {
+        if !GetPropW(i.owner, w!("MacJanelaPintando")).0.is_null() {
+            return; // aparecendo: a sombra espera a janela pintar
+        }
+    }
+    if taken_by_shell(i.owner) {
+        if !i.shadow.wnd.0.is_null() {
+            unsafe {
+                let _ = ShowWindow(i.shadow.wnd, SW_HIDE);
+            }
+        }
+        hide_corners(i);
+        return;
+    }
+    i.shadow.tahoe = tema_tahoe();
+    i.shadow.dark = dark(); // Tahoe: sombra medida no macOS 26
+    if i.custom {
+        let f = frame_rect(i.owner);
+        i.shadow.update(i.active, Some(f)); // rente à parte visível
+        hide_corners(i);
+        return;
+    }
+    if i.rgn.cx == 0 {
+        i.shadow.update(i.active, None);
+        hide_corners(i);
+        return;
+    }
+    let (l, t, rr_, b) = insets(i);
+    let wr = win_rect(i.owner);
+    let mut vis = RECT { left: wr.left + l, top: wr.top + t, right: wr.right - rr_, bottom: wr.bottom - b };
+    // sombra e cantos seguem o recorte exato (as bordas medidas podem não bater em diálogos)
+    let mut bx = RECT::default();
+    if unsafe { GetWindowRgnBox(i.owner, &mut bx) } != GDI_REGION_TYPE(0) {
+        vis = RECT { left: wr.left + bx.left, top: wr.top + bx.top, right: wr.left + bx.right, bottom: wr.top + bx.bottom };
+    }
+    i.shadow.update(i.active, Some(vis));
+    update_corners(i, vis);
+}

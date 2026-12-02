@@ -1,0 +1,518 @@
+//! memoria.cpp: memória como no macOS. Três partes:
+//! 1. Pressão de memória (comum::pressao, a mesma conta do Monitor de Atividade). A cada 2 s o Shell mede; quando sobe
+//!    para amarelo solta o que dá para refazer depois (cache da GPU do Shell, páginas paradas do próprio Shell, da Captura
+//!    de Tela residente, do Finder reserva e dos apps em soneca). No vermelho abre "Forçar Encerrar" no modo de memória, no
+//!    máximo uma vez a cada 10 minutos; quem encerra é sempre o usuário.
+//! 2. App Nap (Soneca de Apps): um programa com janelas, mas nenhuma à vista há 30 s, entra no modo eficiência do Windows
+//!    (EcoQoS). Volta ao normal na hora em que alguma janela dele aparece. Ficam de fora: o que toca ou grava som, o Shell,
+//!    o Explorador, programas elevados e a lista app_nap_excluir do ajustes.txt. O estado de antes é guardado e devolvido.
+//! 3. Páginas paradas dos ajudantes do Shell: a cada 5 minutos vão para a memória comprimida.
+#![allow(dead_code)]
+
+use std::collections::{HashMap, HashSet};
+
+use comum::windows::core::*;
+use comum::windows::Win32::Foundation::*;
+use comum::windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use comum::windows::Win32::Graphics::Dwm::*;
+use comum::windows::Win32::Graphics::Dxgi::IDXGIDevice3;
+use comum::windows::Win32::Graphics::Gdi::*;
+use comum::windows::Win32::Media::Audio::*;
+use comum::windows::Win32::System::Com::*;
+use comum::windows::Win32::System::SystemInformation::GetTickCount;
+use comum::windows::Win32::System::Threading::*;
+use comum::windows::Win32::UI::Accessibility::*;
+use comum::windows::Win32::UI::WindowsAndMessaging::*;
+use comum::*;
+
+use crate::{log, shell, ui};
+
+const T_MEM: usize = 0x4D454D;
+const NAP_AFTER: u32 = 30000; // escondido há 30 s
+const HELPERS_EVERY: u32 = 300000; // ajudantes: a cada 5 min
+
+#[derive(Default)]
+struct Nap {
+    exe: String,
+    hidden_since: u32, // 0 = à vista
+    retry_at: u32,     // a soneca falhou: só tenta de novo depois disso
+    napped: bool,
+    before: PROCESS_POWER_THROTTLING_STATE,
+    had_before: bool,
+}
+#[derive(Default)]
+struct S {
+    procs: HashMap<u32, Nap>,
+    ev: HWINEVENTHOOK,
+    level: i32,
+    last_force_quit: u32,
+    /// a última limpeza por pressão (GetTickCount | 1; 0 = nenhuma)
+    ultima_limpeza: u32,
+    last_helpers: u32,
+    started_at: u32,
+    ticks: u32,
+    mm: Option<IMMDeviceEnumerator>,
+    /// issue #116: os gerentes de sessão de áudio por id de dispositivo (a lista é refeita a cada 60 s)
+    audio_man: HashMap<String, IAudioSessionManager2>,
+    audio_devs_at: u32,
+    /// issue #116: o exe de cada PID com som (TTL de 2 min)
+    exe_cache: HashMap<u32, (String, u32)>,
+}
+static SS: Global<Option<S>> = Global::new(None);
+fn s() -> &'static mut S {
+    SS.get().get_or_insert_with(S::default)
+}
+
+fn exe_of(pid: u32) -> String {
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let mut p = [0u16; 260];
+        let mut n = p.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(p.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&p[..n as usize]);
+        full.rsplit('\\').next().unwrap_or("").to_lowercase()
+    }
+}
+fn nap_on() -> bool {
+    shell::setting("app_nap", "1") != "0"
+}
+const SEMPRE: [&str; 13] = ["wacosshell.exe", "wacoswindow32host.exe", "explorer.exe", "dwm.exe", "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "textinputhost.exe", "applicationframehost.exe", "lockapp.exe", "taskmgr.exe", "obs64.exe", "obs32.exe"];
+fn excluded(exe: &str) -> bool {
+    if SEMPRE.contains(&exe) {
+        return true;
+    }
+    let list = shell::setting("app_nap_excluir", "ableton*,audiocore*,insightful*,workpuls*,claude.exe").to_lowercase();
+    list.split(',').map(str::trim).filter(|o| !o.is_empty()).any(|one| match one.strip_suffix('*') {
+        Some(pre) => exe.starts_with(pre),
+        None => exe == one || exe == format!("{one}.exe"),
+    })
+}
+/// quem está tocando ou gravando som agora (sessões de áudio ativas em qualquer saída ou entrada)
+// issue #116: o OpenProcess + QueryFullProcessImageName de cada PID com som se repetia a cada tique de 4 s. O nome do
+// exe não muda enquanto o processo vive, então ele é guardado por PID (TTL de 2 min cobre o reuso de PID; um processo
+// que morreu é apagado na próxima consulta, porque o OpenProcess falha).
+const EXE_CACHE_MS: u32 = 120_000;
+fn exe_of_cached(pid: u32, now: u32) -> String {
+    let c = &mut s().exe_cache;
+    if let Some((e, t)) = c.get(&pid) {
+        if now.wrapping_sub(*t) < EXE_CACHE_MS {
+            return e.clone();
+        }
+    }
+    let e = exe_of(pid);
+    if !e.is_empty() {
+        c.insert(pid, (e.clone(), now));
+    } else {
+        c.remove(&pid);
+    }
+    e
+}
+// issue #116: enumerar os dispositivos e ativar o IAudioSessionManager2 de cada um (a parte mais cara do tique) se
+// repetia a cada 4 s com o mesmo resultado. Os gerentes ficam guardados por id de dispositivo e a lista só é refeita a
+// cada 60 s (fone novo pode levar até 1 min para proteger o som; antes disso o app continua protegido pelos 30 s
+// escondido). As sessões continuam lidas a cada tique, então ligar/desligar o som é percebido na hora.
+const AUDIO_DEVS_MS: u32 = 60_000;
+fn audio_devices() {
+    let st = s();
+    st.audio_man.clear();
+    if st.mm.is_none() {
+        st.mm = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
+    }
+    let Some(mm) = &st.mm else { return };
+    unsafe {
+        for flow in [eRender, eCapture] {
+            let Ok(col) = mm.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else { continue };
+            for d in 0..col.GetCount().unwrap_or(0) {
+                let Ok(dev) = col.Item(d) else { continue };
+                let Ok(idp) = dev.GetId() else { continue };
+                let id = from_w(idp.as_wide());
+                CoTaskMemFree(Some(idp.0 as *const _));
+                if !st.audio_man.contains_key(&id) {
+                    if let Ok(man) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) {
+                        st.audio_man.insert(id, man);
+                    }
+                }
+            }
+        }
+    }
+}
+fn audio_pids(now: u32) -> HashSet<u32> {
+    let mut r = HashSet::new();
+    let st = s();
+    if st.mm.is_none() || st.audio_devs_at == 0 || now.wrapping_sub(st.audio_devs_at) > AUDIO_DEVS_MS {
+        audio_devices();
+        st.audio_devs_at = now.max(1);
+    }
+    unsafe {
+        {
+            for man in st.audio_man.values() {
+                let Ok(en) = man.GetSessionEnumerator() else { continue };
+                for i in 0..en.GetCount().unwrap_or(0) {
+                    let Ok(c) = en.GetSession(i) else { continue };
+                    if c.GetState().ok() == Some(AudioSessionStateActive) {
+                        if let Ok(c2) = c.cast::<IAudioSessionControl2>() {
+                            let pid = c2.GetProcessId().unwrap_or(0);
+                            if pid != 0 {
+                                r.insert(pid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    r
+}
+fn set_throttle(pid: u32, on: bool, n: &mut Nap) -> bool {
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, false, pid) else { return false };
+        let sz = std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32;
+        let mut s_ = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ..Default::default() };
+        if on {
+            let mut cur = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ..Default::default() };
+            n.had_before = GetProcessInformation(h, ProcessPowerThrottling, &mut cur as *mut _ as *mut _, sz).is_ok();
+            n.before = cur;
+            if n.had_before && cur.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0 {
+                let _ = CloseHandle(h);
+                return false; // já se cuida sozinho
+            }
+            s_.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+            s_.StateMask = s_.ControlMask;
+        } else if n.had_before {
+            // 0/0 = o Windows decide
+            s_.ControlMask = n.before.ControlMask;
+            s_.StateMask = n.before.StateMask;
+        }
+        let ok = SetProcessInformation(h, ProcessPowerThrottling, &s_ as *const _ as *const _, sz).is_ok();
+        let _ = CloseHandle(h);
+        ok
+    }
+}
+fn wake(pid: u32, why: &str) {
+    let Some(n) = s().procs.get_mut(&pid) else { return };
+    n.hidden_since = 0;
+    if !n.napped {
+        return;
+    }
+    set_throttle(pid, false, n);
+    n.napped = false;
+    log!("memoria: {} acordou ({why})", n.exe);
+}
+fn trim(pid: u32) {
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let _ = SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+fn trim_gpu(d: Option<ID3D11Device>) {
+    if let Some(dx) = d.and_then(|d| d.cast::<IDXGIDevice3>().ok()) {
+        unsafe { dx.Trim() };
+    }
+}
+fn covered(cov: HRGN, r: &RECT) -> bool {
+    unsafe {
+        let me = CreateRectRgnIndirect(r);
+        let k = CombineRgn(me, me, cov, RGN_DIFF);
+        let _ = DeleteObject(me);
+        k == NULLREGION
+    }
+}
+/// janelas por processo, de cima para baixo: quem tem alguma janela à vista
+struct Scan {
+    any: HashSet<u32>,
+    visible: HashSet<u32>,
+    covered: HRGN,
+    desk: RECT,
+    me: u32,
+}
+unsafe extern "system" fn scan_win(h: HWND, l: LPARAM) -> BOOL {
+    let s_ = &mut *(l.0 as *mut Scan);
+    if !IsWindowVisible(h).as_bool() {
+        return TRUE;
+    }
+    let mut cloaked = 0u32;
+    let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+    let st = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
+    let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    if pid == s_.me {
+        return TRUE; // a barra, o Dock e os painéis do Shell não cobrem nada
+    }
+    let app = (st.contains(WS_CAPTION) || ex.contains(WS_EX_APPWINDOW)) && !ex.contains(WS_EX_TOOLWINDOW);
+    let iconic = IsIconic(h).as_bool();
+    let mut r = RECT::default();
+    if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+        let _ = GetWindowRect(h, &mut r);
+    }
+    let mut on = RECT::default();
+    let on_screen = IntersectRect(&mut on, &r, &s_.desk).as_bool();
+    if app {
+        s_.any.insert(pid);
+        if cloaked == 0 && !iconic && on_screen && !covered(s_.covered, &on) {
+            s_.visible.insert(pid);
+        }
+    }
+    // cobre o que está atrás: janelas normais e opacas (as de clique atravessado e as transparentes não)
+    if cloaked == 0 && !iconic && on_screen && !(ex.contains(WS_EX_LAYERED) && ex.contains(WS_EX_TRANSPARENT)) && r.right - r.left > 80 && r.bottom - r.top > 80 {
+        let add = CreateRectRgnIndirect(&on);
+        CombineRgn(s_.covered, s_.covered, add, RGN_OR);
+        let _ = DeleteObject(add);
+    }
+    TRUE
+}
+fn nap_tick(now: u32) {
+    let st = s();
+    if !nap_on() {
+        for (pid, n) in st.procs.iter_mut() {
+            if n.napped {
+                set_throttle(*pid, false, n);
+                n.napped = false;
+            }
+        }
+        st.procs.clear();
+        return;
+    }
+    let mut sc = unsafe {
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        Scan { any: HashSet::new(), visible: HashSet::new(), covered: CreateRectRgn(0, 0, 0, 0), desk: RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }, me: GetCurrentProcessId() }
+    };
+    unsafe {
+        let _ = EnumWindows(Some(scan_win), LPARAM(&mut sc as *mut _ as isize));
+        let _ = DeleteObject(sc.covered);
+    }
+    let mut fg_pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut fg_pid)) };
+    let audio = audio_pids(now);
+
+    // processos que sumiram (ou ficaram sem janela: Discord e Spotify fechados para a bandeja continuam rodando); em
+    // soneca, acordam antes de sair da lista (sem isso o modo de eficiência ficava ligado para sempre)
+    st.procs.retain(|pid, n| {
+        if sc.any.contains(pid) {
+            return true;
+        }
+        if n.napped && set_throttle(*pid, false, n) {
+            log!("memoria: {} acordou (sem janela)", n.exe);
+        }
+        false
+    });
+    // por programa, não por processo: o Chrome toca o som num processo à parte; se qualquer processo do mesmo exe toca
+    // som ou está à vista, o programa inteiro fica acordado
+    let sound_exe: HashSet<String> = audio.iter().map(|&a| exe_of_cached(a, now)).filter(|e| !e.is_empty()).collect();
+    let mut shown_exe = HashSet::new();
+    for &pid in &sc.any {
+        let n = st.procs.entry(pid).or_insert_with(|| Nap { exe: exe_of(pid), ..Default::default() });
+        if sc.visible.contains(&pid) || pid == fg_pid {
+            shown_exe.insert(n.exe.clone());
+        }
+    }
+    let pids: Vec<u32> = sc.any.iter().copied().collect();
+    for pid in pids {
+        let n = st.procs.get_mut(&pid).unwrap();
+        let sound = audio.contains(&pid) || sound_exe.contains(&n.exe);
+        let awake = sc.visible.contains(&pid) || pid == fg_pid || shown_exe.contains(&n.exe) || sound || n.exe.is_empty() || excluded(&n.exe);
+        if awake {
+            if n.napped {
+                wake(pid, if sound { "som" } else { "à vista" });
+            }
+            st.procs.get_mut(&pid).unwrap().hidden_since = 0;
+            continue;
+        }
+        if n.hidden_since == 0 {
+            n.hidden_since = now.max(1);
+        }
+        if !n.napped && now.wrapping_sub(n.hidden_since) >= NAP_AFTER && (n.retry_at == 0 || now.wrapping_sub(n.retry_at) as i32 >= 0) {
+            if set_throttle(pid, true, n) {
+                n.napped = true;
+                log!("memoria: soneca para {} ({pid})", n.exe);
+            } else {
+                n.retry_at = now.wrapping_add(600000); // não deu (elevado ou já em eficiência): tenta de novo em 10 min
+            }
+        }
+    }
+}
+fn trim_helpers() {
+    unsafe {
+        let mut pid = 0u32;
+        if let Ok(w_) = FindWindowW(w!("SequoiaCapturaMsg"), None) {
+            GetWindowThreadProcessId(w_, Some(&mut pid));
+            trim(pid);
+        }
+        if let Ok(w_) = FindWindowW(w!("ArquivosJanela"), w!("\u{200B}ArquivosReserva")) {
+            GetWindowThreadProcessId(w_, Some(&mut pid));
+            trim(pid);
+        }
+    }
+}
+// O Dock e a barra não travam quando outro app come a RAM (porte do C++, 29/11/2026): memória mínima garantida
+// (memoria_reservada=<MB>; padrão 200, 150 até 8 GB, 100 até 4 GB, 0 desliga), prioridade do processador um pouco
+// acima do normal fora do modo jogo, prioridade de GPU +2 nos dispositivos da interface e do vidro real, e esses
+// dispositivos não são mais descartados na limpeza (o próximo desenho refazia tudo no driver com a RAM no fim).
+fn reserva_mb() -> i32 {
+    let v = shell::setting("memoria_reservada", "");
+    if !v.is_empty() {
+        return v.trim().parse::<i32>().unwrap_or(200).clamp(0, 1024);
+    }
+    let mut ms = comum::windows::Win32::System::SystemInformation::MEMORYSTATUSEX { dwLength: std::mem::size_of::<comum::windows::Win32::System::SystemInformation::MEMORYSTATUSEX>() as u32, ..Default::default() };
+    let _ = unsafe { comum::windows::Win32::System::SystemInformation::GlobalMemoryStatusEx(&mut ms) };
+    let gb = ms.ullTotalPhys as f64 / (1024.0 * 1024.0 * 1024.0);
+    if gb <= 4.5 {
+        100
+    } else if gb <= 8.5 {
+        150
+    } else {
+        200
+    }
+}
+fn protege_shell() {
+    use comum::windows::Win32::System::Memory::*;
+    let mb = reserva_mb();
+    unsafe {
+        let me = GetCurrentProcess();
+        if mb > 0 {
+            let (mn, mx) = (mb as usize * 1024 * 1024, (mb * 4).max(2048) as usize * 1024 * 1024);
+            match SetProcessWorkingSetSizeEx(me, mn, mx, QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE) {
+                Ok(()) => log!("memoria: {mb} MB do Shell garantidos na RAM (o Windows não leva para o disco)"),
+                Err(e) => log!("memoria: não deu para garantir {mb} MB na RAM ({e})"),
+            }
+        } else {
+            let _ = SetProcessWorkingSetSizeEx(me, usize::MAX, usize::MAX, QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE);
+        }
+        let mp = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_NORMAL };
+        let _ = SetProcessInformation(me, ProcessMemoryPriority, &mp as *const _ as *const _, std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32);
+        if !crate::jogo::ativo() {
+            let _ = SetPriorityClass(me, ABOVE_NORMAL_PRIORITY_CLASS);
+        }
+    }
+}
+/// +2 (de -7 a 7): na fila da placa, o Dock passa na frente dos apps
+fn prioridade_gpu(d: &ID3D11Device) {
+    if let Ok(dx) = d.cast::<comum::windows::Win32::Graphics::Dxgi::IDXGIDevice>() {
+        let _ = unsafe { dx.SetGPUThreadPriority(2) };
+    }
+}
+fn purge(why: &str) {
+    // a placa da interface (Dock, barra) e a do vidro real ficam: descartá-las fazia o próximo desenho esperar o driver
+    // porte do fe4fdb7: o conjunto de trabalho do PRÓPRIO Shell não é mais esvaziado. Com a memória oscilando (Ableton
+    // com 15 GB), cada subida de pressão mandava as páginas do Shell para o disco e a interface parava ~2 s no BitBlt do
+    // papel de parede da mesa (27/11/2026)
+    let napped: Vec<u32> = s().procs.iter().filter(|(_, p)| p.napped).map(|(k, _)| *k).collect();
+    for &pid in &napped {
+        trim(pid);
+    }
+    trim_helpers(); // ajudantes do Shell escondidos
+    log!("memoria: liberada ({why}; {} apps em soneca compactados)", napped.len());
+}
+fn helpers_tick(now: u32) {
+    let st = s();
+    if now.wrapping_sub(st.started_at) < 90000 || now.wrapping_sub(st.last_helpers) < HELPERS_EVERY {
+        return;
+    }
+    st.last_helpers = now;
+    trim_helpers();
+}
+fn nome_nivel(n: i32) -> &'static str {
+    match n {
+        2 => "crítica",
+        1 => "alta",
+        _ => "normal",
+    }
+}
+unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
+    let st = s();
+    let now = GetTickCount();
+    {
+        // a prioridade de GPU depois que os dispositivos existem (o do vidro real nasce depois)
+        static FEITOS: Global<[usize; 2]> = Global::new([0, 0]);
+        let ds = [ui::d3d(), crate::backdrop::rg::d3d()];
+        for (i, d) in ds.iter().enumerate() {
+            if let Some(d) = d {
+                let k = d.as_raw() as usize;
+                if FEITOS.get()[i] != k {
+                    prioridade_gpu(d);
+                    FEITOS.get()[i] = k;
+                }
+            }
+        }
+    }
+    let p = comum::pressao::medir();
+    if p.nivel != st.level {
+        log!("memoria: pressão {} (disponível {:.0}%, commit {:.0}%)", nome_nivel(p.nivel), p.livre * 100.0, p.commit * 100.0);
+        // no máximo uma limpeza por minuto, a não ser quando a pressão chega a crítica (fe4fdb7: 3 limpezas num minuto
+        // com a pressão indo e voltando)
+        if p.nivel > st.level && (p.nivel == 2 || st.ultima_limpeza == 0 || now.wrapping_sub(st.ultima_limpeza) >= 60000) {
+            purge(if p.nivel == 2 { "pressão crítica" } else { "pressão alta" });
+            st.ultima_limpeza = now | 1;
+        }
+        // a janela "sem memória de aplicativos" (Forçar Encerrar no modo de memória) só com aviso_memoria=1: o usuário
+        // pediu para desligar (27/11/2026); a limpeza da memória (purge) continua
+        if p.nivel == 2 && shell::setting("aviso_memoria", "0") == "1" && (st.last_force_quit == 0 || now.wrapping_sub(st.last_force_quit) > 600000) {
+            st.last_force_quit = now;
+            shell::open_force_quit(true);
+        }
+        st.level = p.nivel;
+    }
+    st.ticks += 1;
+    if st.ticks % 2 == 0 {
+        nap_tick(now); // a cada 4 s
+    }
+    helpers_tick(now);
+}
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+    if obj != OBJID_WINDOW.0 || h.0.is_null() || (ev != EVENT_SYSTEM_FOREGROUND && ev != EVENT_SYSTEM_MINIMIZEEND) {
+        return;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    if pid != 0 {
+        wake(pid, "veio para a frente");
+    }
+}
+pub fn start() {
+    let st = s();
+    unsafe {
+        st.started_at = GetTickCount();
+        st.level = comum::pressao::medir().nivel;
+        protege_shell();
+        SetTimer(None, T_MEM, 2000, Some(tick));
+        st.ev = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    }
+    log!("memoria: ligado (pressão {}; soneca de apps {})", nome_nivel(st.level), if nap_on() { "ligada" } else { "desligada" });
+}
+pub fn stop() {
+    let st = s();
+    unsafe {
+        if !st.ev.is_invalid() {
+            let _ = UnhookWinEvent(st.ev);
+            st.ev = HWINEVENTHOOK::default();
+        }
+    }
+    let mut n = 0;
+    for (pid, p) in st.procs.iter_mut() {
+        if p.napped {
+            set_throttle(*pid, false, p);
+            p.napped = false;
+            n += 1;
+        }
+    }
+    st.procs.clear();
+    st.audio_man.clear();
+    st.audio_devs_at = 0;
+    st.exe_cache.clear();
+    st.mm = None;
+    if n > 0 {
+        log!("memoria: {n} apps acordados ao sair");
+    }
+}
+pub fn level() -> i32 {
+    s().level
+}
+pub fn napping(pid: u32) -> bool {
+    s().procs.get(&pid).is_some_and(|n| n.napped)
+}

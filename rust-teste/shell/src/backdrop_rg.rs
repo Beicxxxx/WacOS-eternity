@@ -1,0 +1,1683 @@
+// backdrop.cpp, namespace rg: o vidro real do Liquid Glass. Incluído dentro de backdrop.rs (usa Entry, st() e o
+// estilo). O pincel de fundo do Windows não pode ser deformado, então a refração vem da própria tela: cada janela atrás
+// das peças é capturada pela GPU (Windows.Graphics.Capture, por janela, mesmo coberta), o fundo é montado na ordem da
+// tela (papel de parede embaixo, as janelas por cima) e, para cada peça de vidro, o recorte atrás dela passa por:
+//   desfoque leve (Transparência) -> vibrância (saturação 1,8) -> mapa de deslocamento com perfil de lente convexa
+//   (lei de Snell numa borda squircle) -> aberração cromática (vermelho e azul dobram diferente)
+// e por cima: a tinta da peça, um véu branco de 5 %, um ruído de 2,5 % e o brilho especular da borda.
+// As janelas do Shell (o próprio vidro) nunca entram na montagem: o vidro não vê a si mesmo e aparece nas gravações.
+pub mod rg {
+    use super::*;
+    use comum::windows::Foundation::TypedEventHandler;
+    use comum::windows::Graphics::Capture::*;
+    use comum::windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+    use comum::windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
+    use comum::windows::Graphics::SizeInt32;
+    use comum::windows::Win32::Graphics::Direct3D11::*;
+    use comum::windows::Win32::Graphics::Dxgi::Common::*;
+    use comum::windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
+    use comum::windows::Win32::Graphics::Gdi::*;
+    use comum::windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use comum::windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use comum::windows::Win32::System::Threading::GetCurrentProcessId;
+    use comum::windows::Win32::System::WinRT::Direct3D11::*;
+    use comum::windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+    use comum::windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+    use comum::windows::Win32::UI::WindowsAndMessaging::*;
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, Weak};
+
+    const WM_RG_FRAME: u32 = WM_APP + 140;
+    const T_RG: usize = 1;
+    const FMT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+
+    // ---- o que as threads da captura também veem
+    static POSTED: AtomicBool = AtomicBool::new(false);
+    static MSG_WND: AtomicIsize = AtomicIsize::new(0);
+    static SEM_RITMO: AtomicBool = AtomicBool::new(false);
+    static ST_NON_DESK: AtomicBool = AtomicBool::new(true);
+    // Issue #276: com um papel de parede animado (Wallpaper Engine) a placa de vídeo fica ocupada e cada montagem do
+    // vidro real esperava por ela (travadas de mais de 1 s). Quando só o papel de parede mudou, o ritmo se ajusta: a
+    // montagem demorou, a próxima espera mais (até 1 s); voltou a ser rápida, sobe de novo até 30/s.
+    static PAPEL_GAP: Global<f64> = Global::new(33.0); // ms entre montagens quando só o papel de parede mudou
+    static POLL_SO_PAPEL: AtomicBool = AtomicBool::new(false); // a montagem pedida agora é só pelo papel de parede
+    // Issues #348/#350 (build-60): o ritmo que se ajusta valia também para a nossa mesa (widgets arrastados, a Central
+    // de Notificações rolando por cima dela): depois de uma montagem lenta o vidro esperava até 1 s e ficava para trás.
+    // Agora só vale com um papel de parede animado de verdade (a mesa transparente, ou quadros da mesa do Explorador).
+    static ST_DESK_EXPLORER: AtomicBool = AtomicBool::new(false);
+    fn papel_vivo() -> bool {
+        crate::mesa::papel_animado() || ST_DESK_EXPLORER.load(Ordering::Relaxed)
+    }
+    fn papel_gap() -> f64 {
+        if papel_vivo() { *PAPEL_GAP.get() } else { 33.0 }
+    }
+    static ST_FRAMES: AtomicI32 = AtomicI32::new(0);
+    static ST_SKIPPED: AtomicI32 = AtomicI32::new(0);
+    static ST_FORA: AtomicI32 = AtomicI32::new(0);
+    static ST_COMPOSES: AtomicI32 = AtomicI32::new(0);
+    static ST_REDRAWS: AtomicI32 = AtomicI32::new(0);
+    static CAP_DIRTY: AtomicBool = AtomicBool::new(false);
+    static ALL_DIRTY: AtomicBool = AtomicBool::new(true);
+    static FRAME_DIRTY: AtomicBool = AtomicBool::new(false);
+    /// a tela principal (px): esquerda, cima (para as regiões sujas, na thread da captura)
+    static MON: Mutex<RECT> = Mutex::new(RECT { left: 0, top: 0, right: 0, bottom: 0 });
+    /// áreas das peças de vidro (coordenadas da tela principal), copiadas para a thread da captura: um quadro novo cuja
+    /// parte alterada não passa atrás de nenhuma peça não remonta nada
+    static AREAS_SNAP: Mutex<Vec<RECT>> = Mutex::new(Vec::new());
+    static ST_FRAME_BY: Mutex<Vec<(String, i32)>> = Mutex::new(Vec::new());
+    static READY: Mutex<Vec<(isize, Option<Arc<WinCap>>)>> = Mutex::new(Vec::new());
+
+    struct SendDev(IDirect3DDevice);
+    unsafe impl Send for SendDev {}
+    unsafe impl Sync for SendDev {}
+    static WDEV: Mutex<Option<SendDev>> = Mutex::new(None);
+
+    #[derive(Default)]
+    struct CapIn {
+        session: Option<GraphicsCaptureSession>,
+        pool: Option<Direct3D11CaptureFramePool>,
+        frame: Option<Direct3D11CaptureFrame>,
+    }
+    struct WinCap {
+        h: isize,
+        m: Mutex<CapIn>,
+        size: Mutex<SizeInt32>,
+        /// onde estava na última montagem (só a thread da interface)
+        rect: Mutex<RECT>,
+        /// está atrás de alguma peça de vidro (senão quadro novo não monta nada)
+        relevant: AtomicBool,
+        /// chegou quadro desde a última montagem
+        fresh: AtomicBool,
+        /// é a mesa (nossa ou a do Windows): o papel de parede
+        mesa: bool,
+        /// mesa: o quadro veio todo preto? (-1 = ainda não conferido)
+        preto: AtomicI32,
+        /// intervalo mínimo entre quadros pedido à captura, ms
+        ritmo: AtomicI32,
+        /// último quadro que mudou atrás de alguma peça
+        toque_at: AtomicU64,
+    }
+    impl WinCap {
+        fn hwnd(&self) -> HWND {
+            HWND(self.h as *mut _)
+        }
+        /// fecha numa thread à parte: o Close da sessão espera uma trava interna da captura do Windows e, com o
+        /// compositor encrencado, demora segundos ou não volta (o vigia via o Shell parado e o reiniciava)
+        fn close(&self) {
+            let (s, p, f) = {
+                let mut m = self.m.lock().unwrap();
+                (m.session.take(), m.pool.take(), m.frame.take())
+            };
+            if s.is_none() && p.is_none() && f.is_none() {
+                return;
+            }
+            std::thread::spawn(move || {
+                if let Some(s) = s {
+                    let _ = s.Close();
+                }
+                if let Some(p) = p {
+                    let _ = p.Close();
+                }
+                if let Some(f) = f {
+                    let _ = f.Close();
+                }
+            });
+        }
+    }
+
+    // ---- o estado da thread da interface
+    #[derive(Default)]
+    struct Rg {
+        tried: bool,
+        ok: bool,
+        active: bool,
+        sem_captura: bool,
+        cap_ja_funcionou: bool,
+        app_recusada: bool,
+        last_try: u32,
+        d3d: Option<ID3D11Device>,
+        ctx: Option<ID3D11DeviceContext>,
+        util: Option<ID2D1DeviceContext>,
+        gfx: Option<CompositionGraphicsDevice>,
+        tex: Option<ID3D11Texture2D>,
+        screen: Option<ID2D1Bitmap1>,
+        target: Option<ID2D1Bitmap1>,
+        tex_w: u32,
+        tex_h: u32,
+        mon: RECT,
+        msg_wnd: HWND,
+        caps: Vec<Arc<WinCap>>,
+        cap_failed: HashMap<isize, u32>,
+        pending: Vec<isize>,
+        composed: Vec<RECT>,
+        last_dirty: Vec<RECT>,
+        busy: bool,
+        last_frame_compose: f64,
+        noise: Option<ID2D1Bitmap>,
+        maps: HashMap<String, ID2D1Bitmap>,
+        specs: HashMap<String, ID2D1Bitmap>,
+        fx: Vec<Option<ID2D1Effect>>,
+        fx_dc: Option<ID2D1DeviceContext>,
+        papel: Option<ID2D1Bitmap1>,
+        papel_key: usize,
+        papel_tela: RECT,
+        finge_mesa_preta: bool,
+        sem_caps_at: u32,
+        vazio_at: u32,
+        last_n: i64,
+        ms_soma: f64,
+        ms_max: f64,
+        tick: u32,
+        hooks: bool,
+        cromatico: i32,
+    }
+    static RG: Global<Option<Rg>> = Global::new(None);
+    fn rg() -> &'static mut Rg {
+        RG.get().get_or_insert_with(|| Rg { last_n: -1, cromatico: -1, ..Default::default() })
+    }
+    pub fn active() -> bool {
+        rg().active
+    }
+    /// o dispositivo D3D do vidro real, para a memória descartável (memoria.rs: trim na pressão de memória)
+    pub fn d3d() -> Option<ID3D11Device> {
+        rg().d3d.clone()
+    }
+    pub fn sem_captura() -> bool {
+        rg().sem_captura
+    }
+    /// backdrop::restart (issue #140): as recusas guardadas saem junto, senão o vidro desistia de novo em 3 s
+    pub fn reiniciar() {
+        let r = rg();
+        log!("vidro real: reiniciado pelo usuário (estava {}{})", if r.active { "ligado" } else { "desligado" }, if r.sem_captura { ", desistido" } else { "" });
+        r.sem_captura = false;
+        r.cap_ja_funcionou = false;
+        r.cap_failed.clear();
+        r.app_recusada = false;
+        if r.active {
+            set_active(false); // fecha todas as capturas; o reload abre de novo
+        }
+    }
+    pub fn set_sem_ritmo(v: bool) {
+        SEM_RITMO.store(v, Ordering::Relaxed);
+    }
+
+    fn tick() -> u32 {
+        unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount() }
+    }
+    fn tick64() -> u64 {
+        unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() }
+    }
+    fn cloaked(h: HWND) -> bool {
+        let mut c = 0u32;
+        unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut c as *mut _ as *mut _, 4).is_ok() && c != 0 }
+    }
+    fn bounds(h: HWND) -> RECT {
+        let mut r = RECT::default();
+        unsafe {
+            if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+                let _ = GetWindowRect(h, &mut r);
+            }
+        }
+        r
+    }
+    fn win_rect(h: HWND) -> RECT {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(h, &mut r);
+        }
+        r
+    }
+    fn offset(r: RECT, dx: i32, dy: i32) -> RECT {
+        RECT { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy }
+    }
+    fn inter(a: &RECT, b: &RECT) -> Option<RECT> {
+        let r = RECT { left: a.left.max(b.left), top: a.top.max(b.top), right: a.right.min(b.right), bottom: a.bottom.min(b.bottom) };
+        (r.left < r.right && r.top < r.bottom).then_some(r)
+    }
+    fn union(a: &RECT, b: &RECT) -> RECT {
+        RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+    }
+    fn class_of(h: HWND) -> String {
+        shell::class_name(h)
+    }
+    fn post_frame(w: usize) {
+        let mw = MSG_WND.load(Ordering::Relaxed);
+        if mw != 0 && !POSTED.swap(true, Ordering::SeqCst) {
+            unsafe {
+                let _ = PostMessageW(HWND(mw as *mut _), WM_RG_FRAME, WPARAM(w), LPARAM(0));
+            }
+        }
+    }
+
+    /// o vidro real não esconde mais as janelas do Shell da captura (o fundo é montado pelas outras): tudo aparece nas
+    /// gravações. Só confere as janelas desta thread (mexer em janela de outra thread poderia travar)
+    fn apply_affinity() {
+        unsafe extern "system" fn cb(h: HWND, p: LPARAM) -> BOOL {
+            let mut pid = 0u32;
+            let tid = GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != p.0 as u32 || tid != comum::windows::Win32::System::Threading::GetCurrentThreadId() {
+                return TRUE;
+            }
+            if class_of(h) == "SequoiaMesa" {
+                return TRUE;
+            }
+            let mut cur = 0u32;
+            if GetWindowDisplayAffinity(h, &mut cur).is_ok() && cur != 0 && SetWindowDisplayAffinity(h, WINDOW_DISPLAY_AFFINITY(0)).is_err() {
+                log!("vidro real: não deu para mostrar {} na captura", class_of(h));
+            }
+            TRUE
+        }
+        unsafe {
+            let _ = EnumWindows(Some(cb), LPARAM(GetCurrentProcessId() as isize));
+        }
+    }
+
+    unsafe extern "system" fn msg_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        let r = rg();
+        if m == reg_msg("ShellVidroFoto") {
+            dump(); // diagnóstico: grava o fundo montado e cada janela em bin\vidro-*.bmp
+            return LRESULT(1);
+        }
+        if m == reg_msg("ShellVidroMesaPreta") {
+            // teste do issue #31: a mesa capturada preta
+            r.finge_mesa_preta = w.0 != 0;
+            ALL_DIRTY.store(true, Ordering::SeqCst);
+            CAP_DIRTY.store(true, Ordering::SeqCst);
+            return LRESULT(1);
+        }
+        if m == WM_RG_FRAME {
+            // quadro novo, ou janela apareceu/sumiu/mudou de ordem: monta o fundo já (até 60 por segundo)
+            POSTED.store(false, Ordering::SeqCst);
+            if w.0 == 1 {
+                FRAME_DIRTY.store(true, Ordering::SeqCst);
+            } else {
+                CAP_DIRTY.store(true, Ordering::SeqCst);
+            }
+            static LAST: Global<f64> = Global::new(0.0);
+            // só o papel de parede animado mudando: 30 por segundo
+            let so_papel = w.0 == 1 && !CAP_DIRTY.load(Ordering::SeqCst) && !ST_NON_DESK.load(Ordering::SeqCst);
+            // issue #490: na bateria, até 30 montagens por segundo
+            let gap = if so_papel { papel_gap() } else if crate::leve::economia() { 32.0 } else { 15.5 };
+            if crate::anim::now() - *LAST.get() >= gap {
+                *LAST.get() = crate::anim::now();
+                POLL_SO_PAPEL.store(so_papel, Ordering::SeqCst);
+                ST_NON_DESK.store(false, Ordering::SeqCst);
+                poll(w.0 != 1);
+            } else {
+                SetTimer(h, T_RG + 1, if so_papel { papel_gap() as u32 } else { passo_ms() }, None); // cedo demais: monta no próximo tique
+            }
+            return LRESULT(0);
+        }
+        if m == WM_TIMER && w.0 == T_RG + 1 {
+            let _ = KillTimer(h, T_RG + 1);
+            let so = !CAP_DIRTY.load(Ordering::SeqCst) && !ST_NON_DESK.load(Ordering::SeqCst);
+            POLL_SO_PAPEL.store(so, Ordering::SeqCst);
+            ST_NON_DESK.store(false, Ordering::SeqCst);
+            poll(false);
+            if FRAME_DIRTY.load(Ordering::SeqCst) || CAP_DIRTY.load(Ordering::SeqCst) {
+                let lento = so && !CAP_DIRTY.load(Ordering::SeqCst);
+                SetTimer(h, T_RG + 1, if lento { papel_gap() as u32 } else { passo_ms() }, None);
+            }
+            return LRESULT(0);
+        }
+        if m == WM_TIMER && w.0 == T_RG {
+            if r.busy {
+                return LRESULT(0);
+            }
+            // rede de segurança: janelas que se moveram sem aviso; janelas novas do Shell
+            if r.sem_captura && r.active {
+                log!("vidro real: nenhuma janela pôde ser capturada (fundo preto); voltando ao vidro fosco até o Shell reiniciar");
+                STYLE.get().real = false;
+                set_active(false);
+                return LRESULT(0);
+            }
+            r.tick += 1;
+            if r.tick % 8 == 0 {
+                apply_affinity(); // ~2 s
+            }
+            if r.tick % 40 == 0 {
+                // a cada 10 s: o que o vidro fez (diagnóstico de CPU)
+                let by: String = std::mem::take(&mut *ST_FRAME_BY.lock().unwrap()).iter().map(|(k, v)| format!("{k}={v} ")).collect();
+                let nm = ST_COMPOSES.swap(0, Ordering::SeqCst);
+                log!(
+                    "vidro real: 10 s: {} quadros (atrás das peças: {by}; {} ignorados, mudança longe do vidro), {nm} montagens (média {:.2} ms, máx {:.1} ms), {} redesenhos de peça; capturas: {}; {} quadros de janelas fora do vidro",
+                    ST_FRAMES.swap(0, Ordering::SeqCst),
+                    ST_SKIPPED.swap(0, Ordering::SeqCst),
+                    if nm > 0 { r.ms_soma / nm as f64 } else { 0.0 },
+                    r.ms_max,
+                    ST_REDRAWS.swap(0, Ordering::SeqCst),
+                    ritmos(),
+                    ST_FORA.swap(0, Ordering::SeqCst)
+                );
+                r.ms_soma = 0.0;
+                r.ms_max = 0.0;
+                if r.tick % 240 == 0 {
+                    let (n, mb) = capturas_mb();
+                    log!("vidro real: {n} capturas segurando ~{mb:.0} MB");
+                }
+            }
+            poll(true); // a lista de janelas, 4 vezes/s
+            let hs: Vec<isize> = st().entries.iter().filter(|(_, e)| e.real && IsWindowVisible(e.hwnd).as_bool()).map(|(k, _)| *k).collect();
+            for k in hs {
+                if let Some(e) = st().entries.get_mut(&k) {
+                    if win_rect(e.hwnd) != e.last_rect {
+                        redraw(e);
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        if m == reg_msg("ShellCapturaVisivel") {
+            return LRESULT(1); // a Captura de Tela avisa antes da foto; as peças já aparecem sempre
+        }
+        DefWindowProcW(h, m, w, l)
+    }
+
+    /// o próximo tique da montagem: 16 ms; na bateria, 33 (issue #490)
+    fn passo_ms() -> u32 {
+        if crate::leve::economia() {
+            33
+        } else {
+            16
+        }
+    }
+    fn ritmos() -> String {
+        let (mut cheio, mut dez, mut quatro) = (0, 0, 0);
+        for c in &rg().caps {
+            match c.ritmo.load(Ordering::Relaxed) {
+                0 => cheio += 1,
+                100 => dez += 1,
+                _ => quatro += 1,
+            }
+        }
+        format!("{cheio} cheio, {dez} a 10/s, {quatro} a 4/s")
+    }
+    fn capturas_mb() -> (usize, f64) {
+        let caps = &rg().caps;
+        let mb = caps.iter().map(|c| {
+            let s = *c.size.lock().unwrap();
+            2.0 * s.Width as f64 * s.Height as f64 * 4.0 / (1024.0 * 1024.0)
+        });
+        (caps.len(), mb.sum())
+    }
+
+    /// abre a captura de uma janela (numa thread MTA; cada uma leva ~8 ms conversando com o DWM)
+    fn start_cap(h: HWND) -> Option<Arc<WinCap>> {
+        let cl = class_of(h);
+        let mesa = cl == "SequoiaMesa" || cl == "Progman" || cl == "WorkerW";
+        let wdev = WDEV.lock().unwrap().as_ref()?.0.clone();
+        let r = (|| -> Result<Arc<WinCap>> {
+            let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(h)? };
+            let size = item.Size()?;
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&wdev, FMT, 2, size)?;
+            let session = pool.CreateCaptureSession(&item)?;
+            let _ = session.SetIsCursorCaptureEnabled(false);
+            let _ = session.SetIsBorderRequired(false); // sem a borda amarela de captura
+            let _ = session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly); // 24H2+: o que mudou em cada quadro
+            let c = Arc::new(WinCap {
+                h: h.0 as isize,
+                m: Mutex::new(CapIn::default()),
+                size: Mutex::new(size),
+                rect: Mutex::new(RECT::default()),
+                relevant: AtomicBool::new(true),
+                fresh: AtomicBool::new(true),
+                mesa,
+                preto: AtomicI32::new(-1),
+                ritmo: AtomicI32::new(0),
+                toque_at: AtomicU64::new(tick64()),
+            });
+            let wk: Weak<WinCap> = Arc::downgrade(&c); // quadro atrasado depois de fechar não encontra nada
+            pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |pl, _| {
+                let Some(c) = wk.upgrade() else { return Ok(()) };
+                let Some(pl) = pl.as_ref() else { return Ok(()) };
+                let Ok(f) = pl.TryGetNextFrame() else { return Ok(()) };
+                let cs = f.ContentSize().unwrap_or_default();
+                let dirty = f.DirtyRegions().ok();
+                let old = c.m.lock().unwrap().frame.replace(f);
+                if let Some(o) = old {
+                    let _ = o.Close(); // devolve o buffer
+                }
+                {
+                    let mut sz = c.size.lock().unwrap();
+                    if cs.Width != sz.Width || cs.Height != sz.Height {
+                        // a janela mudou de tamanho
+                        *sz = cs;
+                        if let Some(d) = WDEV.lock().unwrap().as_ref() {
+                            let _ = pl.Recreate(&d.0, FMT, 2, cs);
+                        }
+                    }
+                }
+                // Quantos quadros desta janela o DWM entrega (24H2+, MinUpdateInterval): mudando perto de uma peça, ritmo
+                // cheio; 1 s seguido mudando só longe dela, 10 por segundo; fora de trás de qualquer peça, 4 por segundo
+                let ritmo = |ms: i32| {
+                    let ms = if SEM_RITMO.load(Ordering::Relaxed) { 0 } else { ms };
+                    if ms == c.ritmo.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let s = c.m.lock().unwrap().session.clone(); // a chamada fica fora da trava
+                    if let Some(s) = s {
+                        let _ = s.SetMinUpdateInterval(TimeSpan { Duration: ms as i64 * 10_000 });
+                        c.ritmo.store(ms, Ordering::Relaxed);
+                    }
+                };
+                let agora = tick64();
+                let relevant = c.relevant.load(Ordering::Relaxed);
+                if !relevant {
+                    ritmo(250);
+                    ST_FORA.fetch_add(1, Ordering::Relaxed);
+                }
+                ST_FRAMES.fetch_add(1, Ordering::Relaxed);
+                if relevant {
+                    // a parte que mudou passa atrás de alguma peça? (sem a informação: assume que sim)
+                    let mut touches = true;
+                    if let Some(dr) = dirty {
+                        if dr.Size().unwrap_or(0) > 0 {
+                            let hw = HWND(c.h as *mut _);
+                            let mut wr = win_rect(hw);
+                            if cs.Width != wr.right - wr.left || cs.Height != wr.bottom - wr.top {
+                                wr = bounds(hw);
+                            }
+                            let m = *MON.lock().unwrap();
+                            let (ox, oy) = (wr.left - m.left, wr.top - m.top);
+                            let areas = AREAS_SNAP.lock().unwrap();
+                            touches = areas.is_empty(); // ainda sem montagem: não sabe as áreas, monta
+                            'fora: for i in 0..dr.Size().unwrap_or(0) {
+                                let Ok(r) = dr.GetAt(i) else { continue };
+                                let d = RECT { left: ox + r.X, top: oy + r.Y, right: ox + r.X + r.Width, bottom: oy + r.Y + r.Height };
+                                for a in areas.iter() {
+                                    if inter(&d, a).is_some() {
+                                        touches = true;
+                                        break 'fora;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if touches {
+                        c.toque_at.store(agora, Ordering::Relaxed);
+                    }
+                    ritmo(if agora - c.toque_at.load(Ordering::Relaxed) < 1000 { if crate::leve::economia() { 33 } else { 0 } } else { 100 });
+                    if !touches {
+                        ST_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                        return Ok(()); // o quadro fica guardado (a próxima montagem já usa o mais novo)
+                    }
+                }
+                c.fresh.store(true, Ordering::Relaxed);
+                if relevant {
+                    let cl = class_of(HWND(c.h as *mut _));
+                    if cl != "Progman" && cl != "WorkerW" && cl != "SequoiaMesa" {
+                        ST_NON_DESK.store(true, Ordering::Relaxed);
+                    } else {
+                        ST_DESK_EXPLORER.store(cl != "SequoiaMesa", Ordering::Relaxed);
+                    }
+                    let mut by = ST_FRAME_BY.lock().unwrap();
+                    match by.iter_mut().find(|(k, _)| *k == cl) {
+                        Some(x) => x.1 += 1,
+                        None => by.push((cl, 1)),
+                    }
+                    drop(by);
+                    post_frame(1);
+                }
+                Ok(())
+            }))?;
+            session.StartCapture()?;
+            {
+                let mut m = c.m.lock().unwrap();
+                m.session = Some(session);
+                m.pool = Some(pool);
+            }
+            Ok(c)
+        })();
+        r.ok()
+    }
+    fn stop_caps() {
+        for c in rg().caps.drain(..) {
+            c.close();
+        }
+    }
+
+    /// Margem da montagem em volta de uma janela de vidro: o que as peças dela leem fora de si (desfoque 3σ + a lente)
+    fn margin_for(e: &Entry, r: &RECT) -> i32 {
+        let px = unsafe { GetDpiForWindow(e.hwnd) } as f32 / 96.0;
+        let px = if px <= 0.0 { 1.0 } else { px };
+        let mut hh = ((r.right - r.left).min(r.bottom - r.top)) as f32;
+        if !e.pieces.is_empty() {
+            hh = e.pieces.iter().map(|p| (p.r.right - p.r.left).min(p.r.bottom - p.r.top)).fold(0.0, f32::max);
+        }
+        let s = current();
+        let k = s.refraction.clamp(0.0, 1.0);
+        let dmax = (hh * 0.8).min(60.0 * px) * (0.4 + k);
+        let sigma = (0.6 + 11.0 * s.tint_k).max(e.piece_frost) * px;
+        ((3.0 * sigma + dmax + 4.0).ceil() as i32).clamp(8, COMPOSE_MARGIN)
+    }
+    const COMPOSE_MARGIN: i32 = 64;
+    /// Peça escondida atrás de um app em tela cheia (YouTube/F11/jogo): cada quadro do vídeo remontava o vidro dela
+    fn covered_by_fullscreen(piece: HWND) -> bool {
+        static C: Global<(u32, isize, isize, bool)> = Global::new((0, 0, 0, false));
+        let c = C.get();
+        unsafe {
+            let fg = GetForegroundWindow();
+            if tick().wrapping_sub(c.0) < 100 && fg.0 as isize == c.1 && piece.0 as isize == c.2 {
+                return c.3;
+            }
+            *c = (tick(), fg.0 as isize, piece.0 as isize, false);
+            if fg.0.is_null() || fg == piece || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() || cloaked(fg) {
+                return false;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            if pid == GetCurrentProcessId() {
+                return false; // janela do próprio Shell: o vidro é dela
+            }
+            let top = |h: HWND| GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            if top(piece) && !top(fg) {
+                return false;
+            }
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+                return false;
+            }
+            let r = win_rect(fg);
+            let m = mi.rcMonitor;
+            if r.left > m.left || r.top > m.top || r.right < m.right || r.bottom < m.bottom {
+                return false;
+            }
+            let pr = win_rect(piece);
+            if inter(&pr, &m) != Some(pr) {
+                return false; // a peça sai do monitor do app
+            }
+            let mut w = GetWindow(piece, GW_HWNDPREV).unwrap_or_default();
+            while !w.0.is_null() {
+                if w == fg {
+                    c.3 = true; // o app está acima
+                    break;
+                }
+                w = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
+            }
+            c.3
+        }
+    }
+    /// Área do fundo que as peças usam (coordenadas da tela principal): cada janela de vidro mais a margem
+    fn glass_areas() -> Vec<RECT> {
+        let r_ = rg();
+        let all = RECT { left: 0, top: 0, right: r_.tex_w as i32, bottom: r_.tex_h as i32 };
+        let mut v: Vec<RECT> = Vec::new();
+        for e in st().entries.values() {
+            if !e.real || !unsafe { IsWindowVisible(e.hwnd).as_bool() } || covered_by_fullscreen(e.hwnd) {
+                continue;
+            }
+            let r = offset(win_rect(e.hwnd), -r_.mon.left, -r_.mon.top);
+            let mg = margin_for(e, &r);
+            let r = RECT { left: r.left - mg, top: r.top - mg, right: r.right + mg, bottom: r.bottom + mg };
+            let Some(r) = inter(&r, &all) else { continue };
+            match v.iter_mut().find(|o| inter(o, &r).is_some()) {
+                Some(o) => *o = union(o, &r), // sobrepostas viram uma só
+                None => v.push(r),
+            }
+        }
+        v
+    }
+    fn inside(r: &RECT, areas: &[RECT]) -> bool {
+        areas.iter().any(|a| inter(r, a) == Some(*r))
+    }
+    /// a peça está numa parte do fundo que já foi montada?
+    fn composed(h: HWND) -> bool {
+        let r_ = rg();
+        let all = RECT { left: 0, top: 0, right: r_.tex_w as i32, bottom: r_.tex_h as i32 };
+        match inter(&offset(win_rect(h), -r_.mon.left, -r_.mon.top), &all) {
+            None => true,
+            Some(r) => inside(&r, &r_.composed),
+        }
+    }
+
+    /// Quais janelas estão na tela agora (de cima para baixo, as 10 primeiras, mesmo cobertas), não só as que estão
+    /// atrás das peças; capturas novas abrem numa thread
+    fn refresh_windows() {
+        let r = rg();
+        {
+            // sem captura nenhuma por 3 s: também desiste (com o papel de parede por baixo, espera um app de verdade recusar)
+            if !r.caps.is_empty() || r.cap_failed.is_empty() || (r.papel.is_some() && !r.app_recusada) {
+                r.sem_caps_at = 0;
+            } else if r.sem_caps_at == 0 {
+                r.sem_caps_at = tick();
+            } else if tick().wrapping_sub(r.sem_caps_at) > 3000 && !r.cap_ja_funcionou {
+                r.sem_captura = true;
+            }
+        }
+        let got: Vec<(isize, Option<Arc<WinCap>>)> = std::mem::take(&mut *READY.lock().unwrap());
+        for (h, c) in &got {
+            r.pending.retain(|x| x != h);
+            if c.is_none() {
+                let cl = class_of(HWND(*h as *mut _));
+                if !r.cap_failed.contains_key(h) {
+                    log!("vidro real: captura recusada para {cl}");
+                }
+                // a mesa (o papel de parede) é o fundo de quase tudo: sem ela o vidro fica preto onde não há janela atrás
+                if !["SequoiaMesa", "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&cl.as_str()) {
+                    r.app_recusada = true;
+                }
+                if !r.cap_ja_funcionou && r.papel.is_none() && ["SequoiaMesa", "Progman", "WorkerW"].contains(&cl.as_str()) {
+                    r.sem_captura = true;
+                }
+                r.cap_failed.insert(*h, tick());
+            }
+        }
+        let mut want: Vec<isize> = Vec::new();
+        let any_glass = st().entries.values().any(|e| e.real && unsafe { IsWindowVisible(e.hwnd).as_bool() });
+        if any_glass {
+            // As 6 de cima ficam sempre (o Alt+Tab traz uma delas e o vidro já tem o quadro); das outras, só as que
+            // aparecem atrás de alguma peça de vidro (não cobertas ali pelas janelas opacas de cima)
+            struct Cx {
+                out: Vec<isize>,
+                me: u32,
+                covered: HRGN,
+                tmp: HRGN,
+                after_mesa: bool,
+                areas: Vec<RECT>,
+                mon: RECT,
+            }
+            unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> BOOL {
+                let cx = &mut *(lp.0 as *mut Cx);
+                if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || cloaked(h) {
+                    return TRUE;
+                }
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                // papel de parede animado (Lively...): a nossa mesa fica transparente e o papel é uma janela dentro da
+                // mesa do Windows (Progman), logo abaixo: o vidro pega as duas
+                if cx.after_mesa {
+                    let c = class_of(h);
+                    if c == "Progman" || c == "WorkerW" {
+                        cx.out.push(h.0 as isize);
+                        return FALSE;
+                    }
+                    return TRUE;
+                }
+                let mut mesa = false;
+                if pid == cx.me {
+                    // do Shell só a mesa (papel de parede); o resto é o próprio vidro
+                    if class_of(h) != "SequoiaMesa" {
+                        return TRUE;
+                    }
+                    mesa = true;
+                }
+                if cx.out.len() >= 10 && !mesa {
+                    return TRUE; // cheio: só falta a mesa
+                }
+                // camadas transparentes por cima de tudo (sombras de janelas, o overlay da NVIDIA): não são conteúdo
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+                if ex & WS_EX_TRANSPARENT.0 != 0 || (ex & WS_EX_LAYERED.0 != 0 && ex & WS_EX_NOACTIVATE.0 != 0) {
+                    return TRUE;
+                }
+                let r = bounds(h);
+                if r.right - r.left < 2 || r.bottom - r.top < 2 || inter(&r, &cx.mon).is_none() {
+                    return TRUE;
+                }
+                if !mesa && cx.out.len() >= 6 {
+                    // além das 6 de cima: só se alguma parte dela aparece atrás de uma peça
+                    let b = offset(r, -cx.mon.left, -cx.mon.top);
+                    let mut aparece = false;
+                    for a in &cx.areas {
+                        let Some(y) = inter(&b, a) else { continue };
+                        let y = offset(y, cx.mon.left, cx.mon.top);
+                        let _ = SetRectRgn(cx.tmp, y.left, y.top, y.right, y.bottom);
+                        if CombineRgn(cx.tmp, cx.tmp, cx.covered, RGN_DIFF) != NULLREGION {
+                            aparece = true;
+                            break;
+                        }
+                    }
+                    if !aparece {
+                        return TRUE;
+                    }
+                }
+                if ex & WS_EX_LAYERED.0 == 0 {
+                    // opaca: cobre as de baixo
+                    let _ = SetRectRgn(cx.tmp, r.left, r.top, r.right, r.bottom);
+                    CombineRgn(cx.covered, cx.covered, cx.tmp, RGN_OR);
+                }
+                cx.out.push(h.0 as isize);
+                if mesa && ex & WS_EX_LAYERED.0 != 0 {
+                    cx.after_mesa = true; // mesa transparente: falta o fundo dela
+                    return TRUE;
+                }
+                BOOL::from(!mesa) // a mesa é a última
+            }
+            unsafe {
+                let mut cx = Cx { out: Vec::new(), me: GetCurrentProcessId(), covered: CreateRectRgn(0, 0, 0, 0), tmp: CreateRectRgn(0, 0, 0, 0), after_mesa: false, areas: glass_areas(), mon: r.mon };
+                let _ = EnumWindows(Some(cb), LPARAM(&mut cx as *mut _ as isize));
+                let _ = DeleteObject(cx.covered);
+                let _ = DeleteObject(cx.tmp);
+                want = cx.out;
+            }
+            want.reverse();
+        }
+        let mut changed = false;
+        let mut next: Vec<Arc<WinCap>> = Vec::new();
+        let mut to_start: Vec<isize> = Vec::new();
+        for h in &want {
+            let mut c = r.caps.iter().find(|o| o.h == *h).cloned();
+            if c.is_none() {
+                if let Some((_, Some(gc))) = got.iter().find(|(gh, gc)| gh == h && gc.is_some()) {
+                    c = Some(gc.clone());
+                    changed = true;
+                }
+            }
+            let Some(c) = c else {
+                let failed_recently = r.cap_failed.get(h).is_some_and(|t| tick().wrapping_sub(*t) < 5000);
+                if !failed_recently && !r.pending.contains(h) {
+                    r.pending.push(*h);
+                    to_start.push(*h);
+                }
+                continue;
+            };
+            if win_rect(c.hwnd()) != *c.rect.lock().unwrap() {
+                changed = true; // mexeu (sem quadro novo: o conteúdo é o mesmo)
+            }
+            next.push(c);
+        }
+        for (_, gc) in &got {
+            if let Some(gc) = gc {
+                if !next.iter().any(|n| Arc::ptr_eq(n, gc)) {
+                    gc.close(); // não precisa mais
+                }
+            }
+        }
+        for o in &r.caps {
+            if !next.iter().any(|n| Arc::ptr_eq(n, o)) {
+                o.close();
+                changed = true;
+            }
+        }
+        if !changed {
+            changed = next.len() != r.caps.len() || next.iter().zip(&r.caps).any(|(a, b)| !Arc::ptr_eq(a, b));
+        }
+        r.caps = next;
+        if changed {
+            CAP_DIRTY.store(true, Ordering::SeqCst);
+            ALL_DIRTY.store(true, Ordering::SeqCst);
+        }
+        if r.cap_failed.len() > 256 {
+            r.cap_failed.clear();
+        }
+        if !to_start.is_empty() {
+            std::thread::spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                for h in to_start {
+                    let c = start_cap(HWND(h as *mut _));
+                    READY.lock().unwrap().push((h, c));
+                    post_frame(0);
+                }
+                unsafe { CoUninitialize() };
+            });
+        }
+    }
+
+    /// Issue #31: o fundo começa pela imagem do papel de parede que a mesa já tem (em vez de preto)
+    fn papel_atual() {
+        let r = rg();
+        let mut key = r.papel_key;
+        match crate::mesa::papel(&mut key) {
+            None => {
+                r.papel = None;
+                r.papel_key = 0;
+            }
+            Some((tela, novo)) => {
+                r.papel_tela = tela;
+                if key == r.papel_key && r.papel.is_some() {
+                    return;
+                }
+                let Some((w, h, px)) = novo else { return };
+                r.papel = None;
+                let bp = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
+                let b = unsafe { r.util.as_ref().unwrap().CreateBitmap(D2D_SIZE_U { width: w as u32, height: h as u32 }, Some(px.as_ptr() as *const _), w as u32 * 4, &bp) };
+                match b {
+                    Ok(b) => {
+                        r.papel = Some(b);
+                        r.papel_key = key;
+                        ALL_DIRTY.store(true, Ordering::SeqCst); // monta de novo com ele
+                        log!("vidro real: papel de parede da mesa por baixo do fundo ({w}x{h})");
+                    }
+                    Err(_) => r.papel_key = 0,
+                }
+            }
+        }
+    }
+    /// 9 pontos do quadro da mesa (cópia mínima para a CPU): todos quase pretos = a captura veio preta
+    unsafe fn quadro_preto(t: &ID3D11Texture2D, w: u32, h: u32) -> bool {
+        let r = rg();
+        let (Some(d3d), Some(ctx)) = (&r.d3d, &r.ctx) else { return false };
+        if w < 8 || h < 8 {
+            return false;
+        }
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        t.GetDesc(&mut d);
+        let s = D3D11_TEXTURE2D_DESC { Width: 9, Height: 1, MipLevels: 1, ArraySize: 1, Format: d.Format, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_STAGING, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..Default::default() };
+        let mut st_: Option<ID3D11Texture2D> = None;
+        if d3d.CreateTexture2D(&s, None, Some(&mut st_)).is_err() {
+            return false;
+        }
+        let Some(st_) = st_ else { return false };
+        for i in 0..9u32 {
+            let (x, y) = (w * (1 + i % 3 * 2) / 6, h * (1 + i / 3 * 2) / 6);
+            let b = D3D11_BOX { left: x, top: y, front: 0, right: x + 1, bottom: y + 1, back: 1 };
+            ctx.CopySubresourceRegion(&st_, 0, i, 0, 0, t, 0, Some(&b));
+        }
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        if ctx.Map(&st_, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_err() {
+            return false;
+        }
+        let p = std::slice::from_raw_parts(m.pData as *const u8, 36);
+        let preto = (0..9).all(|i| p[i * 4] < 6 && p[i * 4 + 1] < 6 && p[i * 4 + 2] < 6);
+        ctx.Unmap(&st_, 0);
+        preto
+    }
+
+    /// Monta o fundo em tex: o papel de parede, a mesa e as janelas na ordem (só na área das peças)
+    fn compose() {
+        let r = rg();
+        let (Some(target), Some(util)) = (r.target.clone(), r.util.clone()) else { return };
+        let areas = glass_areas();
+        r.composed = areas.clone();
+        *AREAS_SNAP.lock().unwrap() = areas.clone();
+        let mon = r.mon;
+        for c in &r.caps {
+            // quem está atrás de alguma peça: só o quadro novo dessas monta o fundo de novo
+            let b = offset(bounds(c.hwnd()), -mon.left, -mon.top);
+            c.relevant.store(areas.iter().any(|a| inter(&b, a).is_some()), Ordering::Relaxed);
+        }
+        if areas.is_empty() {
+            return;
+        }
+        let toca = |c: &WinCap, area: &RECT| inter(&offset(bounds(c.hwnd()), -mon.left, -mon.top), area).is_some();
+        if !ALL_DIRTY.load(Ordering::SeqCst) {
+            // só quadros novos de janelas longe das peças: nada a montar
+            let any = r.caps.iter().any(|c| c.fresh.load(Ordering::Relaxed) && areas.iter().any(|a| toca(c, a)));
+            if !any {
+                for c in &r.caps {
+                    c.fresh.store(false, Ordering::Relaxed);
+                }
+                r.last_dirty.clear();
+                return;
+            }
+        }
+        let caps = r.caps.clone();
+        let locks: Vec<_> = caps.iter().map(|c| c.m.lock().unwrap()).collect(); // os quadros não são trocados até o fim
+        papel_atual();
+        let mut keep = 0usize;
+        let all = ALL_DIRTY.swap(false, Ordering::SeqCst);
+        r.last_dirty.clear();
+        let hr = unsafe {
+            util.SetTarget(&target);
+            util.BeginDraw();
+            util.SetTransform(&mat::ident());
+            for area in &areas {
+                if !all && !caps.iter().any(|c| c.fresh.load(Ordering::Relaxed) && toca(c, area)) {
+                    continue; // só quadro novo: esta área só se alguma janela atrás dela mudou
+                }
+                r.last_dirty.push(*area);
+                util.PushAxisAlignedClip(&rf(area.left as f32, area.top as f32, area.right as f32, area.bottom as f32), D2D1_ANTIALIAS_MODE_ALIASED);
+                util.Clear(Some(&col(0.0, 0.0, 0.0, 1.0)));
+                if let Some(p) = &r.papel {
+                    let sz = p.GetPixelSize();
+                    let (x, y) = ((r.papel_tela.left - mon.left) as f32, (r.papel_tela.top - mon.top) as f32);
+                    util.DrawBitmap(p, Some(&rf(x, y, x + sz.width as f32, y + sz.height as f32)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                }
+                for (i, c) in caps.iter().enumerate() {
+                    let Some(frame) = locks[i].frame.as_ref() else { continue };
+                    if !toca(c, area) {
+                        *c.rect.lock().unwrap() = win_rect(c.hwnd()); // janela fora da área das peças
+                        continue;
+                    }
+                    let res = (|| -> Result<()> {
+                        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+                        let sf: IDXGISurface = access.GetInterface()?;
+                        let cs = frame.ContentSize()?;
+                        if c.mesa && r.papel.is_some() {
+                            // a mesa: confere o quadro novo uma vez; todo preto, fica o papel de parede
+                            if c.fresh.load(Ordering::Relaxed) || c.preto.load(Ordering::Relaxed) < 0 {
+                                let antes = c.preto.load(Ordering::Relaxed);
+                                let p = sf.cast::<ID3D11Texture2D>().map(|t| quadro_preto(&t, cs.Width as u32, cs.Height as u32) as i32).unwrap_or(0);
+                                c.preto.store(p, Ordering::Relaxed);
+                                if p != antes && p == 1 {
+                                    log!("vidro real: a captura de {} veio preta; vale o papel de parede", class_of(c.hwnd()));
+                                }
+                            }
+                            if c.preto.load(Ordering::Relaxed) == 1 || r.finge_mesa_preta {
+                                *c.rect.lock().unwrap() = bounds(c.hwnd());
+                                return Ok(());
+                            }
+                        }
+                        let bp = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
+                        let bmp = util.CreateBitmapFromDxgiSurface(&sf, Some(&bp))?;
+                        let wr = win_rect(c.hwnd());
+                        // o quadro é a janela inteira, ou só a parte visível (sem a borda invisível)
+                        let at = if cs.Width != wr.right - wr.left || cs.Height != wr.bottom - wr.top { bounds(c.hwnd()) } else { wr };
+                        let (x, y) = ((at.left - mon.left) as f32, (at.top - mon.top) as f32);
+                        util.DrawBitmap(&bmp, Some(&rf(x, y, x + cs.Width as f32, y + cs.Height as f32)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&rf(0.0, 0.0, cs.Width as f32, cs.Height as f32)), None);
+                        keep += 1;
+                        *c.rect.lock().unwrap() = wr;
+                        Ok(())
+                    })();
+                    let _ = res;
+                }
+                util.PopAxisAlignedClip();
+            }
+            for c in &caps {
+                c.fresh.store(false, Ordering::Relaxed);
+            }
+            let hr = util.EndDraw(None, None);
+            util.SetTarget(None);
+            hr
+        };
+        drop(locks);
+        {
+            // nenhuma janela entregou quadro (captura recusada: VM, área remota, política): o fundo ficaria PRETO. Depois
+            // de 3 s assim, o vidro real desiste e volta o fosco (só se a captura NUNCA funcionou)
+            if keep > 0 {
+                r.vazio_at = 0;
+                r.cap_ja_funcionou = true;
+            } else if r.papel.is_some() && !r.app_recusada {
+                r.vazio_at = 0; // o papel de parede está por baixo: o fundo não é preto (issue #52)
+            } else if r.vazio_at == 0 {
+                r.vazio_at = tick();
+            } else if tick().wrapping_sub(r.vazio_at) > 3000 && !r.cap_ja_funcionou {
+                r.sem_captura = true;
+            }
+        }
+        if r.caps.len() as i64 != r.last_n || hr.is_err() {
+            r.last_n = r.caps.len() as i64;
+            log!("vidro real: fundo com {} janelas ({keep} com quadro, desenho {:08X})", r.last_n, hr.err().map(|e| e.code().0 as u32).unwrap_or(0));
+        }
+    }
+
+    /// janela da frente mudou, ou uma janela apareceu, sumiu, mudou de ordem ou de lugar: o fundo é montado já
+    unsafe extern "system" fn on_win_change(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+        if !rg().active || h.0.is_null() {
+            return;
+        }
+        if ev != EVENT_SYSTEM_FOREGROUND && (obj != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || GetAncestor(h, GA_ROOT) != h) {
+            return;
+        }
+        post_frame(0);
+    }
+
+    /// Diagnóstico (mensagem ShellVidroFoto): o fundo montado em bin\vidro-fundo.bmp, cada janela em bin\vidro-N.bmp
+    unsafe fn save_tex(src: &ID3D11Texture2D, w: u32, h: u32, path: &str) {
+        let r = rg();
+        let (Some(d3d), Some(ctx)) = (&r.d3d, &r.ctx) else { return };
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        src.GetDesc(&mut d);
+        d.Usage = D3D11_USAGE_STAGING;
+        d.BindFlags = 0;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        d.MiscFlags = 0;
+        let mut st_: Option<ID3D11Texture2D> = None;
+        if d3d.CreateTexture2D(&d, None, Some(&mut st_)).is_err() {
+            return;
+        }
+        let Some(st_) = st_ else { return };
+        ctx.CopyResource(&st_, src);
+        let mut ms_ = D3D11_MAPPED_SUBRESOURCE::default();
+        if ctx.Map(&st_, 0, D3D11_MAP_READ, 0, Some(&mut ms_)).is_err() {
+            return;
+        }
+        let (w, h) = (w.min(d.Width), h.min(d.Height));
+        let mut out: Vec<u8> = Vec::with_capacity(54 + (w * h * 4) as usize);
+        let total = 54 + w * h * 4;
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&total.to_le_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&(w as i32).to_le_bytes());
+        out.extend_from_slice(&(-(h as i32)).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&[0u8; 24]);
+        for y in 0..h as usize {
+            out.extend_from_slice(std::slice::from_raw_parts((ms_.pData as *const u8).add(y * ms_.RowPitch as usize), w as usize * 4));
+        }
+        ctx.Unmap(&st_, 0);
+        let _ = std::fs::write(path, out);
+    }
+    fn dump() {
+        let r = rg();
+        let dir = shell::dir();
+        unsafe {
+            if let Some(t) = &r.tex {
+                save_tex(t, r.tex_w, r.tex_h, &format!("{dir}\\vidro-fundo.bmp"));
+            }
+            let mut lista = String::new();
+            for (i, c) in r.caps.iter().enumerate() {
+                let wr = win_rect(c.hwnd());
+                let m = c.m.lock().unwrap();
+                let (mut fw, mut fh) = (0, 0);
+                if let Some(f) = &m.frame {
+                    if let Ok(cs) = f.ContentSize() {
+                        (fw, fh) = (cs.Width, cs.Height);
+                    }
+                    if let Ok(t) = f.Surface().and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>()).and_then(|a| a.GetInterface::<ID3D11Texture2D>()) {
+                        save_tex(&t, fw as u32, fh as u32, &format!("{dir}\\vidro-{i}.bmp"));
+                    }
+                }
+                lista += &format!("{i} {} {},{}-{},{} quadro {fw}x{fh}\n", class_of(c.hwnd()), wr.left, wr.top, wr.right, wr.bottom);
+            }
+            let _ = std::fs::write(format!("{dir}\\vidro-lista.txt"), lista);
+        }
+        log!("vidro real: diagnóstico gravado ({} janelas)", r.caps.len());
+    }
+
+    /// refresh: relê a lista de janelas (só quando algo abriu/fechou/mexeu)
+    fn poll(refresh: bool) {
+        let r = rg();
+        if !r.hooks {
+            r.hooks = true;
+            unsafe {
+                SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_win_change), 0, 0, WINEVENT_OUTOFCONTEXT);
+                SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER, None, Some(on_win_change), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+            }
+            crate::jogo::gancho_posicao(on_win_change, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()); // sai no modo jogo
+        }
+        if r.busy {
+            CAP_DIRTY.store(true, Ordering::SeqCst); // chamada de dentro dela mesma: o temporizador pega depois
+            return;
+        }
+        r.busy = true;
+        let t0 = crate::anim::now();
+        if refresh {
+            refresh_windows();
+        }
+        // uma peça apareceu ou cresceu para fora da área montada
+        if glass_areas().iter().any(|a| !inside(a, &r.composed)) {
+            CAP_DIRTY.store(true, Ordering::SeqCst);
+            ALL_DIRTY.store(true, Ordering::SeqCst);
+        }
+        let mut go = CAP_DIRTY.swap(false, Ordering::SeqCst);
+        let so_papel = !go && POLL_SO_PAPEL.load(Ordering::SeqCst);
+        let lim = if so_papel { papel_gap() - 1.0 } else { 15.0 };
+        if !go && FRAME_DIRTY.load(Ordering::SeqCst) && crate::anim::now() - r.last_frame_compose >= lim {
+            go = true;
+        }
+        if go {
+            FRAME_DIRTY.store(false, Ordering::SeqCst);
+            r.last_frame_compose = crate::anim::now();
+            ST_COMPOSES.fetch_add(1, Ordering::Relaxed);
+            compose();
+            let mon = r.mon;
+            let dirty = r.last_dirty.clone();
+            let ks: Vec<isize> = st().entries.iter().filter(|(_, e)| e.real && unsafe { IsWindowVisible(e.hwnd).as_bool() }).map(|(k, _)| *k).collect();
+            for k in ks {
+                let Some(e) = st().entries.get_mut(&k) else { continue };
+                let wr = offset(win_rect(e.hwnd), -mon.left, -mon.top);
+                if dirty.iter().any(|a| inter(&wr, a).is_some()) {
+                    r.busy = false; // redraw pode pedir uma montagem nova: aqui não
+                    r.busy = true;
+                    redraw(e); // o fundo atrás desta peça mudou
+                }
+            }
+            let ms_ = crate::anim::now() - t0;
+            r.ms_soma += ms_;
+            r.ms_max = r.ms_max.max(ms_);
+            static SLOW: Global<i32> = Global::new(0);
+            if ms_ > 12.0 && *SLOW.get() < 20 {
+                *SLOW.get() += 1;
+                log!("vidro real: montagem lenta, {ms_:.1} ms");
+            }
+            let gap = PAPEL_GAP.get();
+            if !papel_vivo() {
+                *gap = 33.0; // sem papel de parede animado: nada de ritmo lento guardado
+            } else if so_papel {
+                // issue #276: o ritmo do papel de parede animado segue o tempo da montagem
+                let antes = *gap;
+                if ms_ > 25.0 {
+                    *gap = (*gap * 2.0).max(ms_ * 4.0).min(1000.0);
+                } else if ms_ < 10.0 {
+                    *gap = (*gap * 0.85).max(33.0);
+                }
+                static ULTIMO_LOG: Global<u32> = Global::new(0);
+                let agora = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount() };
+                if (antes < 200.0) != (*gap < 200.0) && agora.wrapping_sub(*ULTIMO_LOG.get()) > 60000 {
+                    *ULTIMO_LOG.get() = agora;
+                    log!("vidro real: papel de parede animado {} (montagem {ms_:.0} ms, uma a cada {:.0} ms)", if *gap >= 200.0 { "em ritmo lento" } else { "em ritmo normal" }, *gap);
+                }
+            } else if ms_ > 250.0 {
+                *gap = gap.max(250.0); // a placa está engasgada: o papel de parede espera
+            }
+        }
+        r.busy = false;
+    }
+
+    fn init() -> bool {
+        let r = rg();
+        if r.ok {
+            return true;
+        }
+        if r.tried && tick().wrapping_sub(r.last_try) < 10000 {
+            return false; // não insiste a cada janela nova
+        }
+        r.tried = true;
+        r.last_try = tick();
+        let res = (|| -> Result<()> {
+            if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+                log!("vidro real: captura de janelas indisponível");
+                return Err(E_FAIL.into());
+            }
+            // Issue #337: em alguns Windows (26H2) o SetIsBorderRequired(false) só vale depois de pedir a captura sem
+            // borda; sem o pedido aparecia a borda amarela em volta das janelas atrás do vidro. Numa thread (o get()
+            // não pode esperar na thread da interface); as capturas abertas depois já saem sem borda.
+            static PEDIU: AtomicBool = AtomicBool::new(false);
+            if !PEDIU.swap(true, Ordering::SeqCst) {
+                std::thread::spawn(|| {
+                    use comum::windows::Graphics::Capture::{GraphicsCaptureAccess, GraphicsCaptureAccessKind};
+                    use comum::windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
+                    match GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless).and_then(|op| op.get()) {
+                        Ok(st) => log!("vidro real: captura sem borda {}", if st == AppCapabilityAccessStatus::Allowed { "permitida" } else { "recusada pelo Windows" }),
+                        Err(_) => log!("vidro real: pedido de captura sem borda indisponível neste Windows"),
+                    }
+                });
+            }
+            if r.d3d.is_none() {
+                // a placa da tela: os quadros capturados vêm do DWM; noutra placa cada um seria copiado entre as duas
+                let d3d = comum::gpu::criar_na_tela().ok_or(Error::from(E_FAIL))?;
+                if let Ok(mt) = d3d.cast::<ID3D11Multithread>() {
+                    unsafe {
+                        let _ = mt.SetMultithreadProtected(true);
+                    }
+                }
+                let dx: IDXGIDevice = d3d.cast()?;
+                let fac: ID2D1Factory1 = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+                let d2d = unsafe { fac.CreateDevice(&dx)? };
+                let util = unsafe { d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
+                let comp = st().comp.clone().ok_or(Error::from(E_FAIL))?;
+                let ci: ICompositorInterop = comp.cast()?;
+                r.gfx = Some(unsafe { ci.CreateGraphicsDevice(&d2d)? });
+                let insp = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dx)? };
+                *WDEV.lock().unwrap() = Some(SendDev(insp.cast()?));
+                // ruído monocromático (dithering do estudo: 2-3 %)
+                const N: u32 = 128;
+                let mut seed: u32 = 7;
+                let px: Vec<u32> = (0..N * N)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                        let v = (seed >> 16) & 255;
+                        0xFF00_0000 | (v << 16) | (v << 8) | v
+                    })
+                    .collect();
+                let bp = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
+                let urt: ID2D1RenderTarget = util.cast()?;
+                r.noise = unsafe { urt.CreateBitmap(D2D_SIZE_U { width: N, height: N }, Some(px.as_ptr() as *const _), N * 4, &bp).ok() };
+                unsafe {
+                    let inst = GetModuleHandleW(None)?;
+                    let wc = WNDCLASSW { lpfnWndProc: Some(msg_proc), hInstance: inst.into(), lpszClassName: w!("ShellVidroMsg"), ..Default::default() };
+                    RegisterClassW(&wc);
+                    // janela comum escondida (não "só de mensagem"): a Captura de Tela acha ela com FindWindow
+                    r.msg_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, w!("ShellVidroMsg"), w!("ShellVidroMsg"), WS_POPUP, 0, 0, 0, 0, None, None, inst, None)?;
+                    MSG_WND.store(r.msg_wnd.0 as isize, Ordering::Relaxed);
+                }
+                r.ctx = Some(unsafe { d3d.GetImmediateContext()? });
+                r.d3d = Some(d3d);
+                r.util = Some(util);
+            }
+            unsafe {
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
+                r.mon = mi.rcMonitor;
+                *MON.lock().unwrap() = r.mon;
+                r.tex_w = (r.mon.right - r.mon.left) as u32;
+                r.tex_h = (r.mon.bottom - r.mon.top) as u32;
+                let nd = D3D11_TEXTURE2D_DESC {
+                    Width: r.tex_w,
+                    Height: r.tex_h,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+                    ..Default::default()
+                };
+                let mut tex: Option<ID3D11Texture2D> = None;
+                r.d3d.as_ref().unwrap().CreateTexture2D(&nd, None, Some(&mut tex))?;
+                let tex = tex.ok_or(Error::from(E_FAIL))?;
+                let sf: IDXGISurface = tex.cast()?;
+                let util = r.util.as_ref().unwrap();
+                let mk = |opt, alpha| D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: alpha }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: opt, colorContext: std::mem::ManuallyDrop::new(None) };
+                r.screen = Some(util.CreateBitmapFromDxgiSurface(&sf, Some(&mk(D2D1_BITMAP_OPTIONS_NONE, D2D1_ALPHA_MODE_IGNORE)))?);
+                r.target = Some(util.CreateBitmapFromDxgiSurface(&sf, Some(&mk(D2D1_BITMAP_OPTIONS_TARGET, D2D1_ALPHA_MODE_PREMULTIPLIED)))?);
+                r.tex = Some(tex);
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                r.ok = true;
+                log!("vidro real: pronto (montado pelas janelas, {}x{})", r.tex_w, r.tex_h);
+            }
+            Err(e) => {
+                if e.code() != E_FAIL {
+                    log!("vidro real: indisponível ({:08X} {})", e.code().0 as u32, e.message());
+                }
+                r.ok = false;
+            }
+        }
+        r.ok
+    }
+
+    pub fn set_active(on: bool) {
+        let r = rg();
+        if on && r.sem_captura {
+            return;
+        }
+        if on && !init() {
+            return;
+        }
+        if !r.ok || on == r.active {
+            return;
+        }
+        r.active = on;
+        unsafe {
+            if on {
+                SetTimer(r.msg_wnd, T_RG, 250, None);
+                SetTimer(r.msg_wnd, T_RG + 1, 16, None);
+            } else {
+                let _ = KillTimer(r.msg_wnd, T_RG);
+                let _ = KillTimer(r.msg_wnd, T_RG + 1);
+                stop_caps();
+            }
+        }
+        apply_affinity();
+        log!("vidro real: {}", if on { "ligado" } else { "desligado" });
+        let ks: Vec<isize> = st().entries.keys().copied().collect();
+        for k in ks {
+            if let Some(e) = st().entries.get_mut(&k) {
+                let _ = apply(e); // as peças já montadas passam para o vidro novo
+            }
+        }
+    }
+
+    /// Quanto o fundo "anda" em cada ponto da borda (0..1), pela refração de verdade: a borda é um squircle convexo
+    /// h(t) = (1 - (1 - t)^4)^(1/4); a inclinação dá o ângulo, a lei de Snell (n = 1,5) o de saída, o desvio é tan(dif)
+    fn snell_at(t: f32) -> f32 {
+        static LUT: std::sync::OnceLock<[f32; 257]> = std::sync::OnceLock::new();
+        let lut = LUT.get_or_init(|| {
+            let (n, slope_k) = (1.5f32, 2.5f32);
+            let mut l = [0f32; 257];
+            let mut mx = 0f32;
+            for (i, v) in l.iter_mut().enumerate() {
+                let x = (i as f32 / 256.0).max(1e-4);
+                let u = 1.0 - x;
+                let slope = u * u * u / (1.0 - u * u * u * u).max(1e-6).powf(0.75) * slope_k;
+                let th = slope.atan();
+                let tr = (th.sin() / n).asin();
+                *v = (th - tr).tan();
+                mx = mx.max(*v);
+            }
+            for v in l.iter_mut() {
+                *v = if mx > 0.0 { *v / mx } else { 0.0 };
+            }
+            l
+        });
+        let f = t.clamp(0.0, 1.0) * 256.0;
+        let i = (f as usize).min(255);
+        lut[i] + (lut[i + 1] - lut[i]) * (f - i as f32)
+    }
+    /// distância até a borda (negativa dentro) e a normal para fora, num retângulo arredondado centrado
+    fn sdf_rr(x: i32, y: i32, w: i32, h: i32, r: f32) -> (f32, f32, f32) {
+        let (hx, hy) = (w as f32 / 2.0, h as f32 / 2.0);
+        let (px_, py) = (x as f32 + 0.5 - hx, y as f32 + 0.5 - hy);
+        let (ax, ay) = (px_.abs(), py.abs());
+        let (qx, qy) = (ax - (hx - r), ay - (hy - r));
+        let (sdf, mut nx, mut ny);
+        if qx > 0.0 && qy > 0.0 {
+            let l = (qx * qx + qy * qy).sqrt();
+            sdf = l - r;
+            nx = if l > 0.0 { qx / l } else { 0.7071 };
+            ny = if l > 0.0 { qy / l } else { 0.7071 };
+        } else if qx > qy {
+            sdf = qx - r;
+            nx = 1.0;
+            ny = 0.0;
+        } else {
+            sdf = qy - r;
+            nx = 0.0;
+            ny = 1.0;
+        }
+        if px_ < 0.0 {
+            nx = -nx;
+        }
+        if py < 0.0 {
+            ny = -ny;
+        }
+        (sdf, nx, ny)
+    }
+    fn bitmap(px: &[u32], w: i32, h: i32) -> Option<ID2D1Bitmap> {
+        let util: ID2D1RenderTarget = rg().util.as_ref()?.cast().ok()?;
+        let bp = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
+        unsafe { util.CreateBitmap(D2D_SIZE_U { width: w as u32, height: h as u32 }, Some(px.as_ptr() as *const _), w as u32 * 4, &bp).ok() }
+    }
+    /// Brilho especular da borda (o "rim" do Liquid Glass): a luz vem de cima; um fio nítido na beirada e um brilho
+    /// suave que entra um pouco no vidro. Branco pré-multiplicado, desenhado por cima da peça.
+    fn spec_for(w: i32, h: i32, rad: f32, px: f32, dark: bool) -> Option<ID2D1Bitmap> {
+        let key = format!("{w}|{h}|{rad:.1}|{px:.2}|{}", dark as i32);
+        let r = rg();
+        if let Some(b) = r.specs.get(&key) {
+            return Some(b.clone());
+        }
+        if r.specs.len() > 48 {
+            r.specs.clear();
+        }
+        let mut out = vec![0u32; (w * h).max(0) as usize];
+        let rr_ = rad.min(w as f32 / 2.0).min(h as f32 / 2.0);
+        // fio fino como o do Dock real do macOS 26: no máximo 4 px, e bem mais fraco
+        let band = (w.min(h) as f32 * 0.08).clamp(2.0 * px, 6.0 * px);
+        let (lx, ly) = (0.0f32, -1.0f32);
+        let gain = if dark { 0.80 } else { 0.85 };
+        for y in 0..h {
+            for x in 0..w {
+                let (sdf, nx, ny) = sdf_rr(x, y, w, h, rr_);
+                let cov = (0.5 - sdf).clamp(0.0, 1.0); // borda com antisserrilhado
+                if cov <= 0.0 {
+                    continue;
+                }
+                let d = (-sdf).max(0.0);
+                if d > band {
+                    continue;
+                }
+                let mut soft = 1.0 - d / band;
+                soft = soft * soft * soft;
+                let edge = 0.8 * (-d / (0.55 * px)).exp() + 0.16 * soft;
+                let a = nx * lx + ny * ly;
+                let ang = 0.04 + 0.85 * a.max(0.0).powi(2) + 1.0 * (-a).max(0.0).powi(2); // embaixo um pouco mais forte
+                let al = (cov * edge * ang * gain).clamp(0.0, 1.0);
+                let v = (al * 255.0).round() as u32;
+                out[(y * w + x) as usize] = (v << 24) | (v << 16) | (v << 8) | v;
+            }
+        }
+        let b = bitmap(&out, w, h)?;
+        r.specs.insert(key, b.clone());
+        Some(b)
+    }
+    /// Mapa de deslocamento de uma peça arredondada (px): na faixa da borda cada ponto lê a tela um pouco mais para
+    /// dentro (lente convexa); no miolo, nada. R = deslocamento em x, G = em y
+    fn map_for(w: i32, h: i32, rad: f32, bezel: f32, dmax: f32, scale: f32) -> Option<ID2D1Bitmap> {
+        let key = format!("{w}|{h}|{rad:.1}|{bezel:.1}|{dmax:.1}");
+        let r = rg();
+        if let Some(b) = r.maps.get(&key) {
+            return Some(b.clone());
+        }
+        if r.maps.len() > 64 {
+            r.maps.clear();
+        }
+        let rr_ = rad.min(w as f32 / 2.0).min(h as f32 / 2.0);
+        let mut px = vec![0u32; (w * h).max(0) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let (sdf, nx, ny) = sdf_rr(x, y, w, h, rr_);
+                let t = (-sdf / bezel).clamp(0.0, 1.0);
+                let mag = dmax * snell_at(t);
+                let (dx, dy) = (-nx * mag, -ny * mag); // lê para dentro
+                let rr8 = (((0.5 + dx / scale) * 255.0).round() as i32).clamp(0, 255) as u32;
+                let gg8 = (((0.5 + dy / scale) * 255.0).round() as i32).clamp(0, 255) as u32;
+                px[(y * w + x) as usize] = 0xFF00_0000 | (rr8 << 16) | (gg8 << 8) | 128;
+            }
+        }
+        let b = bitmap(&px, w, h)?;
+        r.maps.insert(key, b.clone());
+        Some(b)
+    }
+    /// os efeitos do vidro guardados por contexto de desenho (eram 5, ou 10 com a aberração, por peça a cada quadro)
+    fn fx(dc: &ID2D1DeviceContext, i: usize, id: &GUID) -> Option<ID2D1Effect> {
+        let r = rg();
+        if r.fx_dc.as_ref() != Some(dc) {
+            r.fx = vec![None; 10];
+            r.fx_dc = Some(dc.clone());
+        }
+        if r.fx.len() < 10 {
+            r.fx.resize(10, None);
+        }
+        if r.fx[i].is_none() {
+            r.fx[i] = unsafe { dc.CreateEffect(id).ok() };
+        }
+        r.fx[i].clone()
+    }
+    fn set_f32(e: &ID2D1Effect, i: u32, v: f32) {
+        unsafe {
+            let _ = e.SetValue(i, D2D1_PROPERTY_TYPE_FLOAT, &v.to_le_bytes());
+        }
+    }
+    fn set_u32(e: &ID2D1Effect, i: u32, v: u32) {
+        unsafe {
+            let _ = e.SetValue(i, D2D1_PROPERTY_TYPE_ENUM, &v.to_le_bytes());
+        }
+    }
+    fn set_floats(e: &ID2D1Effect, i: u32, t: D2D1_PROPERTY_TYPE, v: &[f32]) {
+        let b: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+        unsafe {
+            let _ = e.SetValue(i, t, &b);
+        }
+    }
+    fn input(e: &ID2D1Effect, i: u32, src: &ID2D1Effect) {
+        unsafe {
+            if let Ok(o) = src.GetOutput() {
+                e.SetInput(i, &o, true);
+            }
+        }
+    }
+    /// Desenha uma peça: a tela atrás de [sx, sy, sx + w, sy + h] (px da tela capturada) em (ox, oy) do dc
+    unsafe fn draw_piece(dc: &ID2D1DeviceContext, ox: f32, oy: f32, sx: f32, sy: f32, w: f32, h: f32, rad: f32, px: f32, tint: Cor, with_tint: bool, min_frost: f32) {
+        let s = current();
+        let k = s.refraction.clamp(0.0, 1.0);
+        // Filtro glassBackground do macOS 26 (guia, seção 29): faixa da borda 0,25 × H (teto 20 px); quanto puxa 0,8 × H
+        // (teto 60 px); refração 0,6 = o medido, 0 = 40 %, 1 = 140 %
+        let hh = w.min(h);
+        let bezel = (hh * 0.25).clamp(4.0 * px, 20.0 * px);
+        let dmax = (hh * 0.8).min(60.0 * px) * (0.4 + k);
+        let scale = 2.0 * dmax + 2.0;
+        let sigma = (0.6 + 11.0 * s.tint_k).max(min_frost) * px;
+        let m = 3.0 * sigma + dmax + 2.0;
+        let r = rg();
+        // o mapa só depende da distância até a borda: num painel crescendo, um mapa por degrau de 32 px esticado
+        const STEP: i32 = 32;
+        let (mw, mh) = (w.ceil() as i32, h.ceil() as i32);
+        let qw = if mw > 2 * STEP { (mw + STEP - 1) / STEP * STEP } else { mw };
+        let qh = if mh > 2 * STEP { (mh + STEP - 1) / STEP * STEP } else { mh };
+        let map = map_for(qw, qh, rad, bezel, dmax, scale);
+        let (crop, blur, sat, disp, map_t) = (fx(dc, 0, &CLSID_D2D1Crop), fx(dc, 1, &CLSID_D2D1GaussianBlur), fx(dc, 2, &CLSID_D2D1Saturation), fx(dc, 3, &CLSID_D2D1DisplacementMap), fx(dc, 4, &CLSID_D2D12DAffineTransform));
+        if let (Some(crop), Some(blur), Some(sat), Some(disp), Some(map_t), Some(map), Some(screen)) = (crop, blur, sat, disp, map_t, map, r.screen.clone()) {
+            crop.SetInput(0, &screen.cast::<ID2D1Image>().unwrap(), true);
+            set_floats(&crop, D2D1_CROP_PROP_RECT.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &[sx - m, sy - m, sx + w + m, sy + h + m]);
+            set_u32(&crop, D2D1_CROP_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32);
+            input(&blur, 0, &crop);
+            set_f32(&blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, sigma.max(0.01));
+            set_u32(&blur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32);
+            input(&sat, 0, &blur);
+            set_f32(&sat, D2D1_SATURATION_PROP_SATURATION.0 as u32, 1.8); // "saturate(180%)"
+            map_t.SetInput(0, &map.cast::<ID2D1Image>().unwrap(), true);
+            let (ksx, ksy) = (mw as f32 / qw as f32, mh as f32 / qh as f32);
+            set_floats(&map_t, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_3X2, &[ksx, 0.0, 0.0, ksy, sx, sy]);
+            input(&disp, 0, &sat);
+            input(&disp, 1, &map_t);
+            set_f32(&disp, D2D1_DISPLACEMENTMAP_PROP_SCALE.0 as u32, scale);
+            set_u32(&disp, D2D1_DISPLACEMENTMAP_PROP_X_CHANNEL_SELECT.0 as u32, D2D1_CHANNEL_SELECTOR_R.0 as u32);
+            set_u32(&disp, D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT.0 as u32, D2D1_CHANNEL_SELECTOR_G.0 as u32);
+            // Aberração cromática: na borda da lente cada cor dobra um pouco diferente (vermelho mais forte, azul mais
+            // fraco); três deslocamentos, cada um só com o seu canal, somados. vidro_cromatico=0 desliga
+            if r.cromatico < 0 {
+                r.cromatico = (shell::setting("vidro_cromatico", "1") != "0") as i32;
+            }
+            let pt0 = pt(ox, oy);
+            let src = rf(sx, sy, sx + w, sy + h);
+            let extra = if r.cromatico == 1 {
+                (fx(dc, 5, &CLSID_D2D1DisplacementMap), fx(dc, 6, &CLSID_D2D1DisplacementMap), fx(dc, 7, &CLSID_D2D1ColorMatrix), fx(dc, 8, &CLSID_D2D1ColorMatrix), fx(dc, 9, &CLSID_D2D1ColorMatrix))
+            } else {
+                (None, None, None, None, None)
+            };
+            if let (Some(d2), Some(d3), Some(m1), Some(m2), Some(m3)) = extra {
+                const KK: f32 = 0.10; // quanto o vermelho e o azul se afastam do verde
+                let ds = [disp.clone(), d2, d3];
+                let sc3 = [scale * (1.0 + KK), scale, scale * (1.0 - KK)];
+                let ms_ = [m1, m2, m3];
+                for k3 in 0..3 {
+                    if k3 > 0 {
+                        input(&ds[k3], 0, &sat);
+                        input(&ds[k3], 1, &map_t);
+                        set_u32(&ds[k3], D2D1_DISPLACEMENTMAP_PROP_X_CHANNEL_SELECT.0 as u32, D2D1_CHANNEL_SELECTOR_R.0 as u32);
+                        set_u32(&ds[k3], D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT.0 as u32, D2D1_CHANNEL_SELECTOR_G.0 as u32);
+                    }
+                    set_f32(&ds[k3], D2D1_DISPLACEMENTMAP_PROP_SCALE.0 as u32, sc3[k3]);
+                    // só o canal k (pré-multiplicado) e 1/3 do alfa: os três somados dão a cor e o alfa originais
+                    let mut cm = [0f32; 20];
+                    cm[k3 * 4 + k3] = 1.0;
+                    cm[3 * 4 + 3] = 1.0 / 3.0;
+                    input(&ms_[k3], 0, &ds[k3]);
+                    set_floats(&ms_[k3], D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &cm);
+                    // a matriz direto nos valores pré-multiplicados (com PREMULTIPLIED o vidro ficava escuro e tingido)
+                    set_u32(&ms_[k3], D2D1_COLORMATRIX_PROP_ALPHA_MODE.0 as u32, D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT.0 as u32);
+                    if let Ok(o) = ms_[k3].GetOutput() {
+                        dc.DrawImage(&o, Some(&pt0), Some(&src), D2D1_INTERPOLATION_MODE_LINEAR, if k3 == 0 { D2D1_COMPOSITE_MODE_SOURCE_OVER } else { D2D1_COMPOSITE_MODE_PLUS });
+                    }
+                }
+            } else if let Ok(o) = disp.GetOutput() {
+                dc.DrawImage(&o, Some(&pt0), Some(&src), D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            }
+        }
+        let fill = |c: Cor| {
+            if let Ok(b) = dc.CreateSolidColorBrush(&c, None) {
+                dc.FillRectangle(&rf(ox, oy, ox + w, oy + h), &b);
+            }
+        };
+        if with_tint {
+            let mut t = adjust_tint(tint);
+            // peças com texto (Spotlight, Central): no mínimo 70 % da tinta normal; daí para cima segue o slider
+            if min_frost > 0.0 {
+                t.a = t.a.max(tint.a * (0.70 + 0.6 * s.tint_k).min(1.0));
+            }
+            fill(t);
+        }
+        // véu branco de 5 % por dentro (some com a transparência no mínimo)
+        fill(col(1.0, 1.0, 1.0, 0.05 * (2.0 * s.tint_k).min(1.0)));
+        if let Some(n) = &r.noise {
+            // ruído de 2,5 %: some com os degraus de cor do desfoque
+            let bp = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_WRAP, extendModeY: D2D1_EXTEND_MODE_WRAP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
+            let brp = D2D1_BRUSH_PROPERTIES { opacity: 0.025, transform: mat::ident() };
+            let nrt: ID2D1RenderTarget = dc.cast().unwrap();
+            if let Ok(nb) = nrt.CreateBitmapBrush(n, Some(&bp), Some(&brp)) {
+                dc.FillRectangle(&rf(ox, oy, ox + w, oy + h), &nb);
+            }
+        }
+        if !with_tint {
+            // brilho especular da borda (as peças: quem desenha por cima faz o contorno)
+            if let Some(sp) = spec_for(w.ceil() as i32, h.ceil() as i32, rad, px, ui::dark()) {
+                dc.DrawBitmap(&sp, Some(&rf(ox, oy, ox + w.ceil(), oy + h.ceil())), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+            }
+        }
+    }
+
+    pub(super) fn redraw(e: &mut Entry) {
+        ST_REDRAWS.fetch_add(1, Ordering::Relaxed);
+        let r = rg();
+        if !r.active || r.screen.is_none() || e.surf.is_none() {
+            return;
+        }
+        if covered_by_fullscreen(e.hwnd) {
+            return; // atrás do app em tela cheia: ninguém vê; redesenha quando ele sair
+        }
+        // peça nova ou que se mexeu para fora da área montada: monta o fundo de novo (a montagem redesenha todas)
+        if !r.busy && unsafe { IsWindowVisible(e.hwnd).as_bool() } && !composed(e.hwnd) {
+            CAP_DIRTY.store(true, Ordering::SeqCst);
+            ALL_DIRTY.store(true, Ordering::SeqCst);
+            poll(true);
+            return;
+        }
+        let wr = win_rect(e.hwnd);
+        e.last_rect = wr;
+        let px = unsafe { GetDpiForWindow(e.hwnd) } as f32 / 96.0;
+        let px = if px <= 0.0 { 1.0 } else { px };
+        let Ok(si) = e.surf.as_ref().unwrap().cast::<ICompositionDrawingSurfaceInterop>() else { return };
+        let mut off = POINT::default();
+        let Ok(dc) = (unsafe { si.BeginDraw::<ID2D1DeviceContext>(None, &mut off) }) else { return };
+        unsafe {
+            dc.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
+            let (wx, wy) = ((wr.left - r.mon.left) as f32, (wr.top - r.mon.top) as f32);
+            let (ox, oy) = (off.x as f32, off.y as f32);
+            if e.pieces.is_empty() {
+                draw_piece(&dc, ox, oy, wx, wy, e.w, e.h, e.radius, px, e.tint_in, false, 0.0);
+            } else if let Ok(f) = dc.GetFactory() {
+                for p in &e.pieces {
+                    let (pw, ph) = (p.r.right - p.r.left, p.r.bottom - p.r.top);
+                    let g: Option<ID2D1Geometry> = if p.goo {
+                        // cápsula + círculos numa peça só de "líquido"
+                        let cs: Vec<D2D1_ELLIPSE> = p.circ.iter().map(|c| D2D1_ELLIPSE { point: pt(c.point.x + ox, c.point.y + oy), ..*c }).collect();
+                        crate::vidro::gosma(&f, rf(ox + p.cap.left, oy + p.cap.top, ox + p.cap.right, oy + p.cap.bottom), p.cap_r, &cs, p.broken)
+                    } else {
+                        f.CreateRoundedRectangleGeometry(&rr(rf(ox + p.r.left, oy + p.r.top, ox + p.r.right, oy + p.r.bottom), p.radius, p.radius)).ok().and_then(|g| g.cast().ok())
+                    };
+                    let Some(g) = g else { continue };
+                    let lp = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: rf(-1e9, -1e9, 1e9, 1e9),
+                        geometricMask: std::mem::ManuallyDrop::new(Some(g)),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: mat::ident(),
+                        opacity: 1.0,
+                        opacityBrush: std::mem::ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                    };
+                    dc.PushLayer(&lp, None);
+                    std::mem::ManuallyDrop::into_inner(lp.geometricMask);
+                    draw_piece(&dc, ox + p.r.left, oy + p.r.top, wx + p.r.left, wy + p.r.top, pw, ph, p.radius, px, e.piece_tint, true, e.piece_frost);
+                    dc.PopLayer();
+                }
+            }
+            let _ = si.EndDraw();
+        }
+    }
+
+    /// liga o vidro real numa peça (ou volta ao fosco): a superfície do tamanho da janela vira o fundo
+    pub(super) fn use_(e: &mut Entry, want: bool) {
+        let r = rg();
+        let want = want && r.ok && r.active;
+        if want && e.w >= 1.0 && e.h >= 1.0 {
+            let (ww, hh) = (e.w.ceil() as i32, e.h.ceil() as i32);
+            let res = (|| -> Result<()> {
+                let comp = st().comp.clone().ok_or(Error::from(E_FAIL))?;
+                if e.surf.is_none() {
+                    let gfx = r.gfx.as_ref().ok_or(Error::from(E_FAIL))?;
+                    let surf = gfx.CreateDrawingSurface(comum::windows::Foundation::Size { Width: ww as f32, Height: hh as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+                    let b = comp.CreateSurfaceBrushWithSurface(&surf)?;
+                    b.SetStretch(CompositionStretch::None)?;
+                    b.SetHorizontalAlignmentRatio(0.0)?;
+                    b.SetVerticalAlignmentRatio(0.0)?;
+                    e.surf = Some(surf);
+                    e.surf_brush = Some(b);
+                    e.surf_w = ww;
+                    e.surf_h = hh;
+                } else if ww > e.surf_w || hh > e.surf_h {
+                    // só cresce: recriar a superfície a cada quadro de uma animação de tamanho travava a animação
+                    let (nw, nh) = (ww.max(e.surf_w), hh.max(e.surf_h));
+                    let si: ICompositionDrawingSurfaceInterop = e.surf.as_ref().unwrap().cast()?;
+                    unsafe { si.Resize(SIZE { cx: nw, cy: nh })? };
+                    e.surf_w = nw;
+                    e.surf_h = nh;
+                }
+                e.blur.SetBrush(e.surf_brush.as_ref().unwrap())?;
+                Ok(())
+            })();
+            if res.is_ok() {
+                e.real = true;
+                redraw(e);
+                return;
+            }
+        }
+        // saindo do vidro real (Tahoe -> Sequoia com o Shell aberto): volta ao vidro normal
+        if e.real {
+            let b = if liquid() && e.base_brush.is_some() { e.base_brush.clone() } else { e.host_brush.clone() };
+            if let Some(b) = b {
+                let _ = e.blur.SetBrush(&b);
+            }
+        }
+        e.real = false;
+    }
+}

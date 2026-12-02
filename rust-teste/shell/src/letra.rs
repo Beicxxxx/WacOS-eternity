@@ -1,0 +1,610 @@
+//! letra.cpp (PR #349, issue #342): a letra da música na Ilha Dinâmica e na barra de menus. O Windows (SMTC) manda o
+//! título e o artista, mas quase nenhum app manda a letra, e o KuGou nem manda o tempo da música. Então: 1) um .lrc
+//! nosso (a pasta do ajuste letra_pasta, ou o cache); 2) senão a API pública do NetEase Cloud Music; 3) guardado em
+//! %APPDATA%\Shell\letras para abrir sem internet. Só roda com a letra ligada na Ilha (a busca usa a internet).
+use std::sync::{Condvar, Mutex};
+
+use comum::windows::core::PCWSTR;
+use comum::windows::Win32::Globalization::{MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+use comum::windows::Win32::Networking::WinHttp::*;
+use comum::{pc, wz};
+
+use crate::{log, shell};
+
+#[derive(Clone)]
+struct Linha {
+    t: f64,
+    s: String,
+}
+#[derive(Default)]
+struct Estado {
+    acordar: bool,
+    parar: bool,
+    rodando: bool,
+    ped_t: String,
+    ped_a: String,
+    ped_dur: f64,
+    carga_t: String,
+    carga_a: String,
+    linhas: Vec<Linha>,
+    dur: f64,
+}
+static MX: Mutex<Option<Estado>> = Mutex::new(None);
+static CV: Condvar = Condvar::new();
+
+fn pasta() -> String {
+    std::env::var("APPDATA").map(|a| format!("{a}\\Shell")).unwrap_or_default()
+}
+fn minus(s: &str) -> String {
+    s.to_lowercase()
+}
+fn contem(onde: &str, o: &str) -> bool {
+    !o.is_empty() && minus(onde).contains(&minus(o))
+}
+/// "如愿 (电影《我和我的父辈》主题曲)" -> "如愿": o parêntese e os espaços atrapalham a busca
+fn simples(s: &str) -> String {
+    let mut o = String::new();
+    let mut dentro = 0;
+    for c in s.chars() {
+        match c {
+            '(' | '[' | '（' => dentro += 1,
+            ')' | ']' | '）' => {
+                if dentro > 0 {
+                    dentro -= 1
+                }
+            }
+            ' ' | '\t' => {}
+            _ if dentro == 0 => o.push(c),
+            _ => {}
+        }
+    }
+    o
+}
+/// tira o que vem entre parênteses/colchetes: "Rain (Live)" e "Rain" são a mesma faixa
+fn limpo(s: &str) -> String {
+    let mut o = String::new();
+    let mut nivel = 0;
+    for c in s.chars() {
+        match c {
+            '(' | '（' | '[' | '【' => nivel += 1,
+            ')' | '）' | ']' | '】' => {
+                if nivel > 0 {
+                    nivel -= 1
+                }
+            }
+            _ if nivel == 0 => o.push(c),
+            _ => {}
+        }
+    }
+    o.trim_matches(' ').to_string()
+}
+/// arquivo .lrc antigo costuma estar em GBK: se o UTF-8 der lixo, tenta o 936
+fn decodifica(b: &[u8]) -> String {
+    let o = String::from_utf8_lossy(b).to_string();
+    let ruins = o.chars().filter(|&c| c == '\u{FFFD}').count();
+    if !o.is_empty() && ruins * 8 > o.chars().count() {
+        unsafe {
+            let n = MultiByteToWideChar(936, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, None);
+            if n > 0 {
+                let mut w = vec![0u16; n as usize];
+                MultiByteToWideChar(936, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, Some(&mut w));
+                return String::from_utf16_lossy(&w);
+            }
+        }
+    }
+    o
+}
+fn ler_arquivo(p: &str) -> Option<String> {
+    let mut b = std::fs::read(p).ok()?;
+    if b.is_empty() || b.len() > 4 << 20 {
+        return None;
+    }
+    if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        b.drain(..3);
+    }
+    let s = decodifica(&b);
+    (!s.is_empty()).then_some(s)
+}
+fn nome_cache(t: &str, a: &str) -> String {
+    let k = format!("{}\u{1f}{}", simples(t), minus(a));
+    let mut h: u64 = 1469598103934665603;
+    for c in k.encode_utf16() {
+        h ^= c as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    format!("{}\\letras\\{h:016x}.lrc", pasta())
+}
+// ---- LRC
+fn ler_tag(s: &str) -> Option<f64> {
+    let (m, g) = s.split_once(':')?;
+    if m.is_empty() || !s.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ':') {
+        return None; // [ar:] [ti:] [length:]
+    }
+    Some(m.parse::<f64>().ok()? * 60.0 + g.parse::<f64>().unwrap_or(0.0))
+}
+fn parse_lrc(txt: &str) -> Vec<Linha> {
+    let mut out = Vec::new();
+    for ln in txt.split('\n') {
+        let ln = ln.trim_end_matches(['\r', '\t']);
+        let mut ts = Vec::new();
+        let mut rest = ln;
+        let mut meta = false;
+        while rest.starts_with('[') {
+            let Some(e) = rest.find(']') else { break };
+            match ler_tag(&rest[1..e]) {
+                Some(t) => ts.push(t),
+                None => {
+                    meta = true;
+                    break;
+                }
+            }
+            rest = &rest[e + 1..];
+        }
+        if meta || ts.is_empty() {
+            continue;
+        }
+        let corpo = rest.trim_matches([' ', '\t']).to_string();
+        for t in ts {
+            out.push(Linha { t, s: corpo.clone() });
+        }
+    }
+    out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+// ---- JSON mínimo (a resposta do NetEase é previsível: só algumas chaves)
+fn pula_esp(s: &[u8], p: &mut usize) {
+    while *p < s.len() && matches!(s[*p], b' ' | b'\t' | b'\n' | b'\r') {
+        *p += 1;
+    }
+}
+fn pega_str(s: &[u8], p: &mut usize) -> Option<String> {
+    pula_esp(s, p);
+    if *p >= s.len() || s[*p] != b'"' {
+        return None;
+    }
+    *p += 1;
+    let mut b: Vec<u8> = Vec::new();
+    let mut par: u32 = 0;
+    while *p < s.len() {
+        let c = s[*p];
+        *p += 1;
+        if c == b'"' {
+            return Some(String::from_utf8_lossy(&b).to_string());
+        }
+        if c != b'\\' {
+            b.push(c);
+            continue;
+        }
+        if *p >= s.len() {
+            break;
+        }
+        let e = s[*p];
+        *p += 1;
+        let mut add = |cp: u32| {
+            if let Some(ch) = char::from_u32(cp) {
+                let mut tmp = [0u8; 4];
+                b.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
+            }
+        };
+        match e {
+            b'n' => b.push(b'\n'),
+            b't' => b.push(b'\t'),
+            b'r' => b.push(b'\r'),
+            b'u' if *p + 4 <= s.len() => {
+                let v = u32::from_str_radix(std::str::from_utf8(&s[*p..*p + 4]).unwrap_or("0"), 16).unwrap_or(0);
+                *p += 4;
+                if (0xD800..=0xDBFF).contains(&v) {
+                    par = v;
+                    continue;
+                }
+                if (0xDC00..=0xDFFF).contains(&v) && par != 0 {
+                    add(0x10000 + ((par - 0xD800) << 10) + (v - 0xDC00));
+                    par = 0;
+                    continue;
+                }
+                add(v);
+                par = 0;
+            }
+            _ => b.push(e),
+        }
+    }
+    None
+}
+fn chave(s: &[u8], from: usize, nome: &str) -> Option<usize> {
+    let n = nome.as_bytes();
+    let p = s[from.min(s.len())..].windows(n.len()).position(|w| w == n)? + from + n.len();
+    let mut p = p;
+    pula_esp(s, &mut p);
+    (p < s.len() && s[p] == b':').then_some(p + 1)
+}
+/// as chaves do próprio objeto da música (nível de cima): o primeiro "id"/"name" lá dentro são do álbum/artista
+fn chave_top(s: &[u8], nome: &str) -> Option<usize> {
+    let n = nome.as_bytes();
+    let mut d = 0i32;
+    let mut em_str = false;
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i];
+        if em_str {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                em_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' {
+            if d == 1 && s[i..].starts_with(n) {
+                let mut p = i + n.len();
+                pula_esp(s, &mut p);
+                if p < s.len() && s[p] == b':' {
+                    return Some(p + 1);
+                }
+            }
+            em_str = true;
+            i += 1;
+            continue;
+        }
+        if c == b'{' || c == b'[' {
+            d += 1;
+        } else if c == b'}' || c == b']' {
+            d -= 1;
+        }
+        i += 1;
+    }
+    None
+}
+fn num_em(s: &[u8], mut p: usize) -> i64 {
+    pula_esp(s, &mut p);
+    let fim = s[p..].iter().position(|c| !(c.is_ascii_digit() || *c == b'-')).map(|x| x + p).unwrap_or(s.len());
+    std::str::from_utf8(&s[p..fim]).ok().and_then(|x| x.parse().ok()).unwrap_or(0)
+}
+#[derive(Default, Clone)]
+struct Achado {
+    id: i64,
+    dur: i64,
+    nome: String,
+    artista: String,
+}
+fn url_enc(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.bytes() {
+        if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'~') {
+            o.push(c as char);
+        } else {
+            o.push_str(&format!("%{c:02X}"));
+        }
+    }
+    o
+}
+fn http(host: &str, caminho: &str) -> Option<Vec<u8>> {
+    unsafe {
+        let ag = wz("WacOS/1.0");
+        let ses = WinHttpOpen(pc(&ag), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        if ses.is_null() {
+            log!("letra: WinHttpOpen falhou");
+            return None;
+        }
+        let _ = WinHttpSetTimeouts(ses, 4000, 4000, 6000, 9000);
+        let h = wz(host);
+        let con = WinHttpConnect(ses, pc(&h), INTERNET_DEFAULT_HTTPS_PORT, 0);
+        let mut corpo = Vec::new();
+        let mut ok = false;
+        if !con.is_null() {
+            let verb = wz("GET");
+            let p = wz(caminho);
+            let req = WinHttpOpenRequest(con, pc(&verb), pc(&p), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);
+            if !req.is_null() {
+                let hdr: Vec<u16> = "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nReferer: https://music.163.com/\r\nAccept: application/json\r\n".encode_utf16().collect();
+                if WinHttpSendRequest(req, Some(&hdr), None, 0, 0, 0).is_ok() && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok() {
+                    let (mut st, mut n) = (0u32, 4u32);
+                    let _ = WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut st as *mut u32 as *mut _), &mut n, std::ptr::null_mut());
+                    if st == 200 {
+                        let mut avail = 0u32;
+                        while WinHttpQueryDataAvailable(req, &mut avail).is_ok() && avail > 0 && corpo.len() < 4 << 20 {
+                            let mut chunk = vec![0u8; avail as usize];
+                            let mut got = 0u32;
+                            if WinHttpReadData(req, chunk.as_mut_ptr() as *mut _, avail, &mut got).is_err() || got == 0 {
+                                break;
+                            }
+                            corpo.extend_from_slice(&chunk[..got as usize]);
+                        }
+                        ok = !corpo.is_empty();
+                    }
+                }
+                if !ok {
+                    log!("letra: nada de {host}{}", caminho.chars().take(90).collect::<String>());
+                }
+                let _ = WinHttpCloseHandle(req);
+            }
+            let _ = WinHttpCloseHandle(con);
+        }
+        let _ = WinHttpCloseHandle(ses);
+        ok.then_some(corpo)
+    }
+}
+/// a letra só serve quando o título e o artista batem; se a duração é conhecida, também tem de bater
+fn nota(a: &Achado, t: &str, art: &str, dur_pedido: f64) -> i32 {
+    let (an, at) = (simples(&a.nome), simples(t));
+    if an.is_empty() || at.is_empty() {
+        return -1;
+    }
+    let (ln, lt) = (limpo(&an), limpo(&at));
+    let mut s = if an == at {
+        100
+    } else if !ln.is_empty() && ln == lt {
+        85
+    } else if an.contains(&at) || at.contains(&an) {
+        40
+    } else {
+        return -1;
+    };
+    let (aa, ra) = (minus(&a.artista), minus(art));
+    if !aa.is_empty() && !ra.is_empty() {
+        if aa.contains(&ra) || ra.contains(&aa) {
+            s += 50;
+        } else {
+            return -1; // outro artista: recusa
+        }
+    }
+    if dur_pedido > 1.0 && a.dur > 0 {
+        let dif = (dur_pedido - a.dur as f64 / 1000.0).abs();
+        if dif <= 3.0 {
+            s += 25;
+        } else if dif <= 8.0 {
+            s += 8;
+        } else {
+            return -1; // a duração não bate: recusa
+        }
+    }
+    s
+}
+fn tem_letra(txt: &str) -> bool {
+    parse_lrc(txt).iter().any(|x| !x.s.is_empty())
+}
+/// .lrc nosso: a pasta de cache e as pastas do ajuste letra_pasta (separadas por ';')
+fn local(t: &str, a: &str) -> Option<String> {
+    let chave_ = simples(t);
+    let art = minus(a);
+    if chave_.chars().count() < 2 {
+        return None;
+    }
+    let mut pastas: Vec<String> = shell::setting("letra_pasta", "").split(';').map(|d| d.trim_matches([' ', '"', '\r']).to_string()).filter(|d| !d.is_empty()).collect();
+    pastas.push(format!("{}\\letras", pasta()));
+    for d in pastas {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let (mut forte, mut fraco) = (None, None);
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if !n.to_lowercase().ends_with(".lrc") || e.path().is_dir() || !contem(&n, &chave_) {
+                continue;
+            }
+            let Some(txt) = ler_arquivo(&format!("{d}\\{n}")) else { continue };
+            if !tem_letra(&txt) {
+                continue;
+            }
+            // o arquivo que também leva o nome do artista vale mais do que um homônimo
+            if !art.is_empty() && contem(&n, &art) {
+                forte = Some(txt);
+                break;
+            }
+            if fraco.is_none() {
+                fraco = Some(txt);
+            }
+        }
+        if forte.is_some() {
+            return forte;
+        }
+        if fraco.is_some() {
+            return fraco;
+        }
+    }
+    None
+}
+fn online(t: &str, a: &str, dur_pedido: f64) -> Option<(Vec<Linha>, f64)> {
+    let q = url_enc(&if a.is_empty() { t.to_string() } else { format!("{t} {a}") });
+    let Some(js) = http("music.163.com", &format!("/api/search/get/web?s={q}&type=1&limit=10")) else {
+        log!("letra: busca sem resposta");
+        return None;
+    };
+    let Some(mut p) = js.windows(7).position(|w| w == b"\"songs\"") else {
+        log!("letra: sem songs em {} bytes", js.len());
+        return None;
+    };
+    let mut cand: Vec<Achado> = Vec::new();
+    while p < js.len() && cand.len() < 10 {
+        let Some(ob) = js[p..].iter().position(|&c| c == b'{').map(|x| x + p) else { break };
+        let mut d = 0;
+        let mut k = ob;
+        while k < js.len() {
+            if js[k] == b'{' {
+                d += 1;
+            } else if js[k] == b'}' {
+                d -= 1;
+                if d == 0 {
+                    break;
+                }
+            }
+            k += 1;
+        }
+        if k >= js.len() {
+            break;
+        }
+        let obj = &js[ob..=k];
+        let mut x = Achado::default();
+        if let Some(q) = chave_top(obj, "\"id\"") {
+            x.id = num_em(obj, q);
+        }
+        if let Some(q) = chave_top(obj, "\"duration\"") {
+            x.dur = num_em(obj, q);
+        }
+        if let Some(mut q) = chave_top(obj, "\"name\"") {
+            x.nome = pega_str(obj, &mut q).unwrap_or_default();
+        }
+        if let Some(q) = chave(obj, 0, "\"artists\"") {
+            if let Some(b) = obj[q..].iter().position(|&c| c == b'[').map(|x| x + q) {
+                if let Some(mut n) = chave(obj, b, "\"name\"") {
+                    x.artista = pega_str(obj, &mut n).unwrap_or_default();
+                }
+            }
+        }
+        if x.id > 0 && !x.nome.is_empty() {
+            cand.push(x);
+        }
+        p = k + 1;
+    }
+    let mut melhor: Option<usize> = None;
+    let mut nt = -1;
+    for (i, c) in cand.iter().enumerate() {
+        let n = nota(c, t, a, dur_pedido);
+        if n > nt {
+            nt = n;
+            melhor = Some(i);
+        }
+    }
+    let Some(m) = melhor.filter(|_| nt >= 0) else {
+        log!("letra: {} candidato(s), nenhum serve para {t}", cand.len());
+        return None;
+    };
+    let Some(js) = http("music.163.com", &format!("/api/song/lyric?id={}&lv=1&kv=0&tv=0", cand[m].id)) else {
+        log!("letra: sem resposta da letra");
+        return None;
+    };
+    let lrc = chave(&js, 0, "\"lyric\"").and_then(|mut q| pega_str(&js, &mut q)).unwrap_or_default();
+    let ls = parse_lrc(&lrc);
+    if ls.is_empty() {
+        log!("letra: LRC vazio ({} chars)", lrc.chars().count());
+        return None;
+    }
+    let dur = if cand[m].dur > 0 { cand[m].dur as f64 / 1000.0 } else { ls.last().map(|l| l.t + 6.0).unwrap_or(0.0) };
+    Some((ls, dur))
+}
+fn buscar(t: &str, a: &str, dur_pedido: f64) -> Option<(Vec<Linha>, f64)> {
+    let cache = nome_cache(t, a);
+    if let Some(txt) = ler_arquivo(&cache) {
+        let ls = parse_lrc(&txt);
+        if let Some(l) = ls.last() {
+            let d = l.t + 6.0;
+            return Some((ls, d));
+        }
+    }
+    let _ = std::fs::create_dir_all(format!("{}\\letras", pasta()));
+    if let Some(txt) = local(t, a) {
+        let ls = parse_lrc(&txt);
+        if let Some(l) = ls.last() {
+            let d = l.t + 6.0;
+            let _ = std::fs::write(&cache, txt.as_bytes());
+            return Some((ls, d));
+        }
+    }
+    let (ls, dur) = online(t, a, dur_pedido)?;
+    let mut saida = String::new();
+    for x in &ls {
+        let m = (x.t / 60.0) as i32;
+        let s = x.t as i32 - m * 60;
+        let cs = (((x.t - x.t.trunc()) * 100.0 + 0.5) as i32).min(99);
+        saida.push_str(&format!("[{m:02}:{s:02}.{cs:02}]{}\n", x.s));
+    }
+    let _ = std::fs::write(&cache, saida.as_bytes());
+    Some((ls, dur))
+}
+fn thread() {
+    loop {
+        let (t, a, dur_pedido) = {
+            let mut g = MX.lock().unwrap();
+            loop {
+                let e = g.get_or_insert_with(Estado::default);
+                if e.parar {
+                    return;
+                }
+                if e.acordar {
+                    break;
+                }
+                g = CV.wait(g).unwrap();
+            }
+            let e = g.as_mut().unwrap();
+            e.acordar = false;
+            if e.ped_t == e.carga_t && e.ped_a == e.carga_a {
+                continue;
+            }
+            (e.ped_t.clone(), e.ped_a.clone(), e.ped_dur)
+        };
+        let r = if t.is_empty() { None } else { buscar(&t, &a, dur_pedido) };
+        let ok = r.is_some();
+        let (ls, dur) = r.unwrap_or_default();
+        let n = ls.len();
+        {
+            let mut g = MX.lock().unwrap();
+            let e = g.get_or_insert_with(Estado::default);
+            if e.ped_t == t && e.ped_a == a {
+                e.linhas = ls;
+                e.dur = if ok { dur } else { 0.0 };
+                e.carga_t = t.clone();
+                e.carga_a = a.clone();
+            }
+        }
+        if ok {
+            log!("letra: {t} -> {n} linha(s)");
+        } else {
+            log!("letra: {t} sem letra");
+        }
+    }
+}
+/// faixa nova (qualquer thread); dur = o que a Ilha sabe (0 = nada)
+pub fn pedir(t: &str, a: &str, dur: f64) {
+    if t.is_empty() && a.is_empty() {
+        return;
+    }
+    let mut g = MX.lock().unwrap();
+    let e = g.get_or_insert_with(Estado::default);
+    e.ped_dur = dur;
+    if t == e.carga_t && a == e.carga_a {
+        e.ped_t = t.into();
+        e.ped_a = a.into();
+        return;
+    }
+    if t != e.ped_t || a != e.ped_a {
+        e.ped_t = t.into();
+        e.ped_a = a.into();
+        e.linhas.clear();
+        e.dur = 0.0;
+        e.carga_t.clear();
+        e.carga_a.clear();
+        e.acordar = true;
+        if !e.rodando {
+            e.rodando = true;
+            std::thread::spawn(thread);
+        }
+    }
+    CV.notify_one();
+}
+/// a faixa de agora tem letra carregada
+pub fn tem() -> bool {
+    MX.lock().unwrap().as_ref().map(|e| e.linhas.iter().any(|x| !x.s.is_empty())).unwrap_or(false)
+}
+/// a duração que a letra conhece (0 = nada): é o que salva a barra de progresso dos apps que não informam o tempo
+pub fn duracao() -> f64 {
+    MX.lock().unwrap().as_ref().map(|e| e.linhas.last().map(|l| e.dur.max(l.t + 1.0)).unwrap_or(e.dur)).unwrap_or(0.0)
+}
+/// a linha da letra na posição pos (na introdução, a primeira frase)
+pub fn texto(pos: f64) -> String {
+    let g = MX.lock().unwrap();
+    let Some(e) = g.as_ref() else { return String::new() };
+    if e.linhas.is_empty() {
+        return String::new();
+    }
+    let at = e.linhas.partition_point(|l| l.t <= pos);
+    if at > 0 && !e.linhas[at - 1].s.is_empty() {
+        return e.linhas[at - 1].s.clone();
+    }
+    e.linhas[at..].iter().find(|l| !l.s.is_empty()).map(|l| l.s.clone()).unwrap_or_default()
+}
+#[allow(dead_code)]
+pub fn parar() {
+    let mut g = MX.lock().unwrap();
+    g.get_or_insert_with(Estado::default).parar = true;
+    CV.notify_all();
+}
