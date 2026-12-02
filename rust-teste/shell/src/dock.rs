@@ -201,6 +201,8 @@ const POOF_MS: f64 = 420.0;
 const WM_DOCKFRAME: u32 = WM_APP + 40;
 const WM_DOCKSTACK: u32 = WM_APP + 43;
 const TIMER_HIDECHECK: usize = 7101;
+/// confere se o ponteiro ainda está no Dock enquanto ele acha que está (a ampliação não fica presa)
+const TIMER_SAIDA: usize = 7103;
 
 struct D {
     tile: f32,
@@ -3013,6 +3015,9 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             st.mouse_x = x;
             st.last_mouse_x = x;
+            // o ponteiro pode sair sem WM_MOUSELEAVE (depois do clique com captura, ou o Dock descendo por baixo dele
+            // quando um app abre e ele se esconde): a ampliação ficava enorme. Uma olhada a cada 150 ms resolve
+            SetTimer(h, TIMER_SAIDA, 150, None);
             if animating() {
                 ui::frame_clock(st.icons, WM_DOCKFRAME, true);
             }
@@ -3161,6 +3166,29 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if CUR.load(Ordering::Relaxed) == 0 {
 
                 sync_displays();
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER if w.0 == TIMER_SAIDA => {
+            if st.mouse_x < 0.0 {
+                let _ = KillTimer(h, TIMER_SAIDA);
+                return LRESULT(0);
+            }
+            if st.dragging || st.press >= 0 {
+                return LRESULT(0);
+            }
+            let mut c = POINT::default();
+            let _ = GetCursorPos(&mut c);
+            let sob = WindowFromPoint(c);
+            let fora = sob != h && GetAncestor(sob, GA_ROOT) != h;
+            if fora || st.reveal < 0.5 {
+                log!("dock: o ponteiro saiu sem aviso; a ampliação volta");
+                let _ = KillTimer(h, TIMER_SAIDA);
+                crate::previa::solta();
+                st.mouse_x = -1.0;
+                st.hover = -1;
+                ui::frame_clock(st.icons, WM_DOCKFRAME, true);
+                paint();
             }
             return LRESULT(0);
         }
