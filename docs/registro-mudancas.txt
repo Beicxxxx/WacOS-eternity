@@ -2349,3 +2349,8 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
     apagam) C:\Windows\Web\Screen\macOS\personalizado.jpg com um script como administrador (UAC). Créditos do AuthUX
     nos READMEs e nos Ajustes (eaccb10, ae86f38); o publicar.ps1 anexa o zip do código-fonte (GPL-3.0).
   Instalado no PC. Não testado na tela (cada troca pede UAC). DESFAZER: git revert f7d70e8 (Rust).
+
+02/12/2026 - build-63 publicada (só Rust, edição única) a partir do ba4121a do claude/rust-port-teste-23da8b:
+  WacOS-2026-12-02.zip (185 MB, versao.txt = build-63) + AuthUX-source-f72696b.tar.gz, marcada como Latest.
+  Notas em dist/notas-63.md, texto do Discord em dist/discord-63.md. Respondidos 43 issues (dist/resp-63.py),
+  fechados os corrigidos. DESFAZER: não apagar a release (regra); publicar uma build nova por cima.
