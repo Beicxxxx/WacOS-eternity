@@ -178,8 +178,10 @@ fn resample_square(src: &[u8], sw: u32, sh: u32, px: u32, fill: f32) -> Vec<u8> 
     if sw == 0 || sh == 0 || px == 0 {
         return out;
     }
-    let target = (px as f32 * fill).max(1.0);
-    let o = (px as f32 - target) * 0.5;
+    // PR #459 (Enesuygurs): tamanho e margem em pixels inteiros. Com 17 × 0,94 = 15,98 a margem era 0,51 px e toda
+    // borda caía no meio de um pixel
+    let target = (px as f32 * fill).round().max(1.0);
+    let o = ((px as f32 - target) * 0.5).floor();
     for y in 0..px {
         let ny = (y as f32 + 0.5 - o) / target;
         if !(0.0..1.0).contains(&ny) {

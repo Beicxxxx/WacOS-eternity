@@ -91,6 +91,8 @@ const TM_SAIDA: usize = 143;
 /// sem parar"; ajuste ilha_ia_continuo): acabou de falar a resposta, volta a ouvir sozinha. Para com um silêncio
 /// (ninguém falou), com "pode parar"/"tchau"/"é só isso", com Esc/o X ou um clique fora
 const TM_CONT: usize = 145;
+/// a escuta do nome conferida a cada 5 s: com a IA parada e o nome ligado, se a escuta morreu, liga de novo (issue #561)
+const TM_PALAVRA: usize = 146;
 /// a pessoa falou por cima da resposta (voz::vigia_interrupcao): a Ilha já se calou e a gravação segue
 const WM_IL_INTERROMPE: u32 = WM_APP + 31;
 static SEM_OUVIR: AtomicBool = AtomicBool::new(false);
@@ -6713,10 +6715,14 @@ fn activate(aumid: &str) {
         shell::abrir(Some("open"), &t, "", "", SW_SHOWNORMAL);
     }
 }
+/// aberta só por passar o ponteiro (sem clique dentro): fecha quando o ponteiro sai, como antes (issue #565, 02/12/2026:
+/// com o Chat sem fechar por saída, a ilha aberta de passagem ficava aberta)
+static DE_PASSAGEM: AtomicBool = AtomicBool::new(false);
 fn close() {
     escrita_fim();
     let st = s();
     st.open_on = false;
+    DE_PASSAGEM.store(false, Ordering::Relaxed);
     unsafe {
         let _ = KillTimer(st.wnd, TM_LEAVE);
     }
@@ -7320,15 +7326,17 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                             st.tab = TAB_TIMER;
                         }
                         st.open_on = true;
+                        DE_PASSAGEM.store(true, Ordering::Relaxed);
                         update();
                     }
                 }
                 TM_LEAVE => {
                     let _ = KillTimer(h, TM_LEAVE);
-                    if st.open_on && st.foto.is_none() && (aba_chat() || ia().digitando || px().liga || st.drag_in) {
+                    let passagem = DE_PASSAGEM.load(Ordering::Relaxed) && !ia().digitando && !px().liga && !st.drag_in;
+                    if st.open_on && st.foto.is_none() && !passagem && (aba_chat() || ia().digitando || px().liga || st.drag_in) {
                         // o Chat: não fecha porque o ponteiro saiu; espera um clique fora (TM_FORA)
                         fora_vigia();
-                    } else if st.open_on && st.foto.is_none() {
+                    } else if st.open_on && st.foto.is_none() && !passagem {
                         // as outras abas: ficam 3,5 s esperando o ponteiro voltar (o clique fora fecha antes)
                         fora_vigia();
                         if !st.hover_in {
@@ -7366,6 +7374,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                                 SetTimer(h, TM_TEMPOFF, 700, None);
                             }
                         }
+                    }
+                }
+                TM_PALAVRA => {
+                    let a = ia();
+                    if !a.on || !a.palavra {
+                        let _ = KillTimer(h, TM_PALAVRA);
+                    } else if a.fase == IaFase::Nada && !a.nome.is_empty() && !crate::voz::ouvindo() && !crate::voz::palavra_viva() {
+                        log!("ilha: a escuta do nome tinha parado; ligando de novo");
+                        a.pal_atual.clear();
+                        ia_palavra_liga();
                     }
                 }
                 TM_SAIDA => {
@@ -7705,6 +7723,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             return LRESULT(0);
         }
         WM_LBUTTONDOWN => {
+            DE_PASSAGEM.store(false, Ordering::Relaxed); // clicou dentro: agora fica aberta como aberta de propósito
             let ht = if matches!(st.mode, Mode::Open | Mode::Ia) { hit_at(lp(l)) } else { None };
             st.press_hit = ht.map(|x| x.id).unwrap_or(HitId::None);
             st.press_arg = ht.map(|x| x.arg).unwrap_or(-1);
@@ -7865,8 +7884,12 @@ struct Vidro {
     back: HWND,
     ok: bool,
     on: bool,
+    /// a região da janela de vidro (a mesma da ilha): sem ela, a janela inteira (o painel grande: ~970x650) pegava os
+    /// cliques e a rolagem do PC embaixo dela, pois WS_EX_TRANSPARENT sem WS_EX_LAYERED não deixa o clique passar
+    /// (issues #507 #516 #546, 02/12/2026)
+    rgn: Option<RECT>,
 }
-static VIDRO: Global<Vidro> = Global::new(Vidro { back: HWND(std::ptr::null_mut()), ok: false, on: false });
+static VIDRO: Global<Vidro> = Global::new(Vidro { back: HWND(std::ptr::null_mut()), ok: false, on: false, rgn: None });
 fn vidro() -> &'static mut Vidro {
     VIDRO.get()
 }
@@ -7897,6 +7920,11 @@ fn vidro_segue() {
     }
     let st = s();
     unsafe {
+        if v.rgn != Some(st.rgn) {
+            v.rgn = Some(st.rgn);
+            let g = st.rgn;
+            SetWindowRgn(v.back, CreateRectRgn(g.left, g.top, g.right, g.bottom), true);
+        }
         if st.shown && usa_vidro() && IsWindowVisible(st.wnd).as_bool() {
             let mut r = RECT::default();
             let _ = GetWindowRect(st.wnd, &mut r);
@@ -8015,6 +8043,11 @@ pub fn reload() {
         }
         ia_palavra_liga();
         unsafe {
+            if ia().on && ia().palavra {
+                SetTimer(st.wnd, TM_PALAVRA, 5000, None);
+            } else {
+                let _ = KillTimer(st.wnd, TM_PALAVRA);
+            }
             if ia().on && crate::assistente::tem_pendentes() {
                 SetTimer(st.wnd, TM_IALEMBRA, 20000, None);
             }

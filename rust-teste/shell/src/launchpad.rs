@@ -780,7 +780,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                     dc.SetTransform(&mat::mul(&mat::rot(ang, c.x, c.y), &zb));
                 }
                 if let Some(b) = bmp(&rt, ai) {
-                    dc.DrawBitmap(&b, Some(&dr), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    // PR #518 (Enesuygurs): tremendo, a tela inteira é redesenhada a cada quadro e o cúbico de alta
+                    // qualidade em ~35 ícones girados engasgava em notebook com duas GPUs; girando, o linear não se vê
+                    dc.DrawBitmap(&b, Some(&dr), 1.0, if st.jiggle { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC }, None, None);
                 }
                 if st.jiggle {
                     let r = 12.0 * g.k;
@@ -837,6 +839,7 @@ fn close() {
     if !st.open || st.closing {
         return;
     }
+    st.jiggle = false; // PR #518 (Enesuygurs): fechar também sai do modo tremendo (o relógio de quadros não fica ligado)
     st.closing = true;
     st.closing_at = anim::now();
     if *COMP_ON.get() {
@@ -888,6 +891,20 @@ fn lp_pt(l: LPARAM) -> Ponto {
     let k = ui::scale(s().wnd);
     pt(get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k)
 }
+/// PR #518 (Enesuygurs): o aperto longo que ligou o modo tremendo ainda não foi solto (o soltar dele não é um clique)
+static JIGGLE_SOLTAR: AtomicBool = AtomicBool::new(false);
+/// PR #518: tremendo, um quadro sim, um não
+static PULA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// PR #500 (Cstan0824): a soma dos passos da roda/touchpad no gesto atual
+struct Roda {
+    x: i32,
+    y: i32,
+    at: u64,
+    usado: bool,
+}
+static RODA: Global<Roda> = Global::new(Roda { x: 0, y: 0, at: 0, usado: false });
+/// onde o botão (ou o dedo) desceu e se já virou arrasto de página (issue #505; a mesma ideia do PR #501 de Cstan0824)
+static ARRASTE: Global<Option<(Ponto, bool)>> = Global::new(None);
 fn go_page(p: i32) {
     let st = s();
     let p = p.clamp(0, pages() as i32 - 1) as usize;
@@ -911,6 +928,8 @@ fn screen_pt(h: HWND, l: LPARAM) -> POINT {
 fn right_click(h: HWND, l: LPARAM) {
     let st = s();
     if st.jiggle {
+        st.jiggle = false; // PR #518 (Enesuygurs): o botão direito também sai do modo tremendo (antes era ignorado)
+        paint();
         return;
     }
     let g = layout();
@@ -951,6 +970,12 @@ fn right_click(h: HWND, l: LPARAM) {
         extra.push(MItem::new(tr("Restaurar Ícone Original"), 4).icon(0xE7A7));
     }
     extra.push(MItem::new(tr("Renomear…"), 5).icon(0xE8AC)); // pedido no Discord
+    // issue #556: fixar no Dock direto do Launchpad, sem abrir o app antes
+    let parsing = st.all[i].parsing.clone();
+    let no_dock = apps::list().iter().any(|a| a.pinned && (a.id == format!("aumid:{}", parsing.to_lowercase()) || (!exe.is_empty() && a.exe.eq_ignore_ascii_case(&exe))));
+    if !no_dock {
+        extra.push(MItem::new(tr("Manter no Dock"), 6).icon(0xE718));
+    }
     let path = format!("shell:AppsFolder\\{}", st.all[i].parsing);
     ctxmenu::extra_next(extra);
     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -975,6 +1000,13 @@ fn right_click(h: HWND, l: LPARAM) {
         5 => {
             close();
             apps::renomear(&name, &exe);
+        }
+        6 => {
+            let ok = apps::pin_apps_folder(&parsing, &name);
+            log!("launchpad: {name} {} no Dock", if ok { "fixado" } else { "não pôde ser fixado" });
+            if ok {
+                dock::update();
+            }
         }
         _ => {}
     }
@@ -1022,6 +1054,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 let _ = KillTimer(h, T_LP_HOLD);
                 if st.press >= 0 && !st.jiggle && !liquid::on() {
                     st.jiggle = true;
+                    JIGGLE_SOLTAR.store(true, Ordering::Relaxed); // PR #518: o soltar deste aperto não é um clique
                     st.jiggle_at = anim::now();
                     st.press = -1;
                     ui::frame_clock(h, WM_LP_FRAME, true);
@@ -1032,6 +1065,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
         }
         WM_LP_FRAME => {
             ui::frame_ack(h, WM_LP_FRAME);
+            // PR #518 (Enesuygurs, issue #505): mensagem postada passa na frente do clique e da tecla. Tremendo, a tela
+            // leva mais que um quadro para desenhar e o próximo quadro já estava na fila: o clique nunca era lido e o
+            // Launchpad parecia travado. Com clique ou tecla esperando, este quadro fica para depois.
+            if (GetQueueStatus(QS_MOUSEBUTTON | QS_KEY) >> 16) != 0 {
+                return LRESULT(0);
+            }
+            // tremendo: um quadro sim, um não (o balanço é lento; metade do trabalho da GPU)
+            if st.jiggle && !st.closing && PULA.fetch_add(1, Ordering::Relaxed) & 1 == 1 {
+                return LRESULT(0);
+            }
             let now = anim::now();
             if st.closing && now - st.closing_at >= ANIM_MS {
                 ui::frame_clock(h, WM_LP_FRAME, false);
@@ -1057,6 +1100,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
         }
         WM_LBUTTONDOWN => {
             DESCEU.store(true, std::sync::atomic::Ordering::Relaxed);
+            *ARRASTE.get() = Some((lp_pt(l), false));
             let g = layout();
             st.press = if st.jiggle { -1 } else { hit_icon(&g, lp_pt(l)) };
             if st.press >= 0 {
@@ -1066,13 +1110,43 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
             paint();
             return LRESULT(0);
         }
+        WM_MOUSEMOVE => {
+            // issue #505: arrastar para o lado (dedo no tablet, ou o mouse) troca de página, como no Mac
+            if GetCapture() == h && !st.jiggle {
+                if let Some((p0, false)) = *ARRASTE.get() {
+                    let p = lp_pt(l);
+                    let (dx, dy) = (p.x - p0.x, p.y - p0.y);
+                    if dx.abs() > 60.0 && dx.abs() > dy.abs() * 1.5 {
+                        *ARRASTE.get() = Some((p0, true));
+                        let _ = KillTimer(h, T_LP_HOLD);
+                        st.press = -1;
+                        go_page(st.page as i32 + if dx < 0.0 { 1 } else { -1 });
+                        paint();
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
         WM_LBUTTONUP => {
             let _ = ReleaseCapture();
             let _ = KillTimer(h, T_LP_HOLD);
+            if matches!(ARRASTE.get().take(), Some((_, true))) {
+                // foi um arrasto de página: não abre app nem fecha o Launchpad
+                DESCEU.store(false, std::sync::atomic::Ordering::Relaxed);
+                st.press = -1;
+                paint();
+                return LRESULT(0);
+            }
             // issue #313: o botão desceu nesta janela? Senão o clique só a ativou, e o soltar já abre o app
             let sem_descer = !DESCEU.swap(false, std::sync::atomic::Ordering::Relaxed);
             let g = layout();
             let p = lp_pt(l);
+            if st.jiggle && JIGGLE_SOLTAR.swap(false, Ordering::Relaxed) {
+                // PR #518: soltou o aperto longo que ligou o modo: fica tremendo
+                st.press = -1;
+                paint();
+                return LRESULT(0);
+            }
             if st.jiggle {
                 // tremendo: o "×" tira o app; clique fora de um ícone sai do modo
                 let first = st.page * PER_PAGE;
@@ -1086,13 +1160,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                         removed = Some(ai);
                     }
                 }
-                let on_icon = hit_icon(&g, p);
                 if let Some(r) = removed {
                     let name = st.all[r].name.clone();
                     ocultar(&name);
                     filter();
-                } else if on_icon < 0 {
+                } else {
+                    // PR #518 (Enesuygurs): fora do "×", qualquer clique sai do modo (antes só fora dos ícones: com a
+                    // tela cheia de ícones nada respondia e o Launchpad parecia travado, issue #505)
                     st.jiggle = false;
+                    log!("launchpad: saiu do modo tremendo (clique)");
                 }
                 st.press = -1;
                 paint();
@@ -1133,9 +1209,36 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
             return LRESULT(0);
         }
         WM_CONTEXTMENU => return LRESULT(0),
-        WM_MOUSEWHEEL => {
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            // PR #500 (Cstan0824): o touchpad manda muitos passos pequenos (e de lado, com dois dedos): soma até um
+            // passo inteiro e troca uma página por gesto. A roda não avisa quando o gesto acaba: uma pausa de 250 ms
+            // separa os gestos e a inércia fica na mesma página
             let d = ((wp.0 >> 16) as u16 as i16) as i32;
-            go_page(st.page as i32 + if d < 0 { 1 } else { -1 });
+            if d == 0 {
+                return LRESULT(0);
+            }
+            let r = RODA.get();
+            let agora = GetTickCount64();
+            if agora.saturating_sub(r.at) >= 250 {
+                (r.x, r.y, r.usado) = (0, 0, false);
+            }
+            r.at = agora;
+            if r.usado {
+                return LRESULT(0);
+            }
+            let lado = m == WM_MOUSEHWHEEL;
+            let delta = if lado {
+                r.x += d;
+                r.x
+            } else {
+                r.y -= d;
+                r.y
+            };
+            if delta.abs() < WHEEL_DELTA as i32 {
+                return LRESULT(0);
+            }
+            r.usado = true;
+            go_page(st.page as i32 + if delta > 0 { 1 } else { -1 });
             paint();
             return LRESULT(0);
         }
@@ -1202,6 +1305,11 @@ pub fn create(hi: HINSTANCE) -> bool {
         return false;
     }
     WND.store(st.wnd.0 as isize, Ordering::Relaxed);
+    unsafe {
+        // issue #505 (tablet): sem isto, segurar o dedo virava clique direito do Windows (o quadrado de "segurar" e um
+        // menu) e o Launchpad parecia travado; agora segurar faz a grade tremer, como no Mac. Sem os "flicks" também.
+        let _ = SetPropW(st.wnd, w!("MicrosoftTabletPenServiceProperty"), HANDLE(0x0001_0001 as *mut _));
+    }
     apps::ours().push(st.wnd);
     st.s.hwnd = st.wnd;
     ui::gpu_soltar_escondida(&mut st.s); // escondido há 2 min: solta os buffers da tela cheia
@@ -1262,6 +1370,8 @@ pub fn toggle() {
     st.page = 0;
     settle();
     st.jiggle = false;
+    *RODA.get() = Roda { x: 0, y: 0, at: 0, usado: false }; // PR #500: o gesto começa do zero
+    *ARRASTE.get() = None;
     st.cat = 0;
     let at = SCANNED_AT.load(Ordering::Relaxed);
     if at != 0 && unsafe { GetTickCount64() } - at > 5 * 60 * 1000 {

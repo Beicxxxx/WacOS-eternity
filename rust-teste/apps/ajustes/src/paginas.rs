@@ -23,6 +23,8 @@ use comum::*;
 
 use crate::modelo::*;
 static ESTILO_PASSO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Sempre/Automático do estilo Escuro: distância das bolinhas à borda direita (x2, 16 bits cada), para o clique
+static RADIOS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 use crate::sistema as sys;
 use crate::{ask_text, bitmap_from_file, button_face, open_uri, push, rebuild, redraw, set_setting, setting, text, tile, window};
 
@@ -1458,7 +1460,12 @@ pub fn aparencia_golden() -> Page {
             // medido: bolinhas a 123,5 e 52,5 da borda, textos a 13 delas, centro a 85,5 do alto
             let auto_on = setting("estilo_escuro_auto", "0") == "1";
             let cy = rr.top + 85.5;
-            for (k, (l, x)) in [("Sempre", rr.right - 123.5), ("Automático", rr.right - 52.5)].iter().enumerate() {
+            // issue #515: em vietnamita "Luôn luôn" passava por cima de "Tự động": as bolinhas abrem espaço pelo nome
+            let (w_sem, w_auto) = (crate::text_width("Sempre", &c.body), crate::text_width("Automático", &c.body));
+            let x_auto = (rr.right - 14.0 - w_auto - 13.0).min(rr.right - 52.5);
+            let x_sem = (x_auto - 7.0 - 18.0 - w_sem - 13.0).min(rr.right - 123.5);
+            RADIOS.store(((((rr.right - x_sem) * 2.0) as u32) << 16) | ((rr.right - x_auto) * 2.0) as u32, std::sync::atomic::Ordering::Relaxed);
+            for (k, (l, x, tw)) in [("Sempre", x_sem, w_sem), ("Automático", x_auto, w_auto)].iter().enumerate() {
                 let on = (k == 1) == auto_on;
                 let m = pt(*x, cy);
                 if on {
@@ -1467,7 +1474,7 @@ pub fn aparencia_golden() -> Page {
                 } else {
                     fill_ellipse(c, m, 7.0, if c.dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.08) });
                 }
-                text(c, l, rf(m.x + 13.0, cy - 10.0, m.x + 80.0, cy + 10.0), &c.body, c.text);
+                text(c, l, rf(m.x + 13.0, cy - 10.0, m.x + 13.0 + tw.max(67.0) + 6.0, cy + 10.0), &c.body, c.text);
             }
         }
     });
@@ -1481,10 +1488,12 @@ pub fn aparencia_golden() -> Page {
             }
         }
         if setting("estilo_icones", "padrao") == "escuro" && (p.y - (rr.top + 85.5)).abs() <= 10.0 {
-            if p.x >= rr.right - 132.0 && p.x < rr.right - 60.0 {
+            let rd = RADIOS.load(std::sync::atomic::Ordering::Relaxed);
+            let (d_sem, d_auto) = if rd == 0 { (123.5, 52.5) } else { ((rd >> 16) as f32 / 2.0, (rd & 0xFFFF) as f32 / 2.0) };
+            if p.x >= rr.right - d_sem - 9.0 && p.x < rr.right - d_auto - 8.0 {
                 set_setting("estilo_escuro_auto", "0");
                 rebuild();
-            } else if p.x >= rr.right - 60.0 {
+            } else if p.x >= rr.right - d_auto - 8.0 {
                 set_setting("estilo_escuro_auto", "1");
                 rebuild();
             }

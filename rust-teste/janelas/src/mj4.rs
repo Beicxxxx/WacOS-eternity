@@ -462,15 +462,13 @@ struct GanchoChromium {
     func: u32,
     sig: [u8; 16],
 }
-const G_GANCHOS: [GanchoChromium; 3] = [
+const G_GANCHOS: [GanchoChromium; 2] = [
     // Chrome 157.0.8103.79 (chrome.dll.pdb 57DD8BAFFD89996F4C4C44205044422E1): vftable 0x100845a0, slot 123
     GanchoChromium { dll: "chrome.dll", vt: 0x100845a0, slot: 123, func: 0x371cb40, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
     // Chrome 158.0.8127.37, medido sem o .pdb (27/11/2026): a única função do chrome.dll com os 16 bytes da 157 está em
     // 0x3706430 e o único ponteiro para ela fica numa tabela de 144 entradas que começa em 0x103506d8, no slot 123 (o
     // mesmo da 157)
     GanchoChromium { dll: "chrome.dll", vt: 0x103506d8, slot: 123, func: 0x3706430, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
-    // Chrome 158.0.8127.107 (02/12/2026, issue #497): achada pela busca automática (procura_gancho), mesmo slot 123
-    GanchoChromium { dll: "chrome.dll", vt: 0x1054be40, slot: 123, func: 0x363cf10, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
 ];
 #[cfg(target_arch = "x86_64")]
 type LayoutParamsFn = unsafe extern "system" fn(*mut core::ffi::c_void, *mut core::ffi::c_void) -> *mut core::ffi::c_void;
@@ -555,162 +553,9 @@ pub fn gancho_abas(on: bool) -> bool {
             G_LP_SLOT.store(slot as isize, Ordering::SeqCst);
             return true;
         }
-        // versão fora da tabela (issue #497: Chrome atualizado, as abas iam para baixo dos botões do Mac, a faixa recusava
-        // e os botões do Windows voltavam): a mesma medida da 158, feita sozinha numa thread à parte
-        let achado = G_ACHADO_SLOT.load(Ordering::SeqCst);
-        if achado == 0 {
-            procura_gancho();
-            return false;
-        }
-        let slot = achado as *mut usize;
-        let func = G_ACHADO_FUNC.load(Ordering::SeqCst) as usize;
-        if achado < 0 || func == 0 || *slot != func {
-            return false;
-        }
-        let mut old = PAGE_PROTECTION_FLAGS(0);
-        if VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), PAGE_READWRITE, &mut old).is_err() {
-            return false;
-        }
-        G_LP_ORIG.store(func as isize, Ordering::SeqCst);
-        std::ptr::write_volatile(slot, layout_params_hook as *const () as usize);
-        let _ = VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), old, &mut old);
-        G_LP_SLOT.store(slot as isize, Ordering::SeqCst);
-        return true;
+        // versão fora da tabela: não mexe (build-63, issues #529 #545 #520 #562 #564 #524). A busca automática pela
+        // assinatura (02/12) casava com funções de builds nunca medidas (Brave, Chrome Beta, Helium; no Chromium 156 caiu
+        // no slot 124): só versões conferidas ao vivo entram na tabela; nas outras a faixa recusa como antes
     }
-}
-/// endereço do ponteiro para GetBrowserLayoutParams achado pela busca (0: não procurou/procurando; -1: não achou)
-pub static G_ACHADO_SLOT: AtomicIsize = AtomicIsize::new(0);
-static G_ACHADO_FUNC: AtomicIsize = AtomicIsize::new(0);
-static G_PROCURANDO: AtomicBool = AtomicBool::new(false);
-/// a busca acabou e achou: as janelas já pegas refazem a linha das abas (timer da faixa)
-pub static G_ACHADO_NOVO: AtomicU32 = AtomicU32::new(0);
-/// Procura no chrome.dll carregado a função com os 16 bytes de GetBrowserLayoutParams (alinhada a 16, como nas versões
-/// medidas) e o único ponteiro para ela numa tabela virtual (no meio de pelo menos 100 ponteiros para código). Só vale se
-/// os dois forem únicos. Thread à parte (lê ~200 MB do módulo); o resultado fica num arquivo por versão
-/// (%APPDATA%\Shell\gancho-abas.txt), então cada versão do Chrome é procurada uma vez só.
-fn procura_gancho() {
-    if G_PROCURANDO.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let _ = std::thread::Builder::new().spawn(|| {
-        let r = std::panic::catch_unwind(|| unsafe { procura_gancho_corpo() }).unwrap_or(None);
-        match r {
-            Some((slot, func)) => {
-                G_ACHADO_FUNC.store(func as isize, Ordering::SeqCst);
-                G_ACHADO_SLOT.store(slot as isize, Ordering::SeqCst);
-                G_ACHADO_NOVO.store(1, Ordering::SeqCst);
-            }
-            None => G_ACHADO_SLOT.store(-1, Ordering::SeqCst),
-        }
-    });
-}
-unsafe fn procura_gancho_corpo() -> Option<(usize, usize)> {
-    use comum::windows::Win32::System::Diagnostics::Debug::*;
-    use comum::windows::Win32::System::SystemServices::IMAGE_DOS_HEADER;
-    let sig = G_GANCHOS[0].sig;
-    let m = GetModuleHandleW(w!("chrome.dll")).ok()?;
-    let base = m.0 as *const u8;
-    let dos = &*(base as *const IMAGE_DOS_HEADER);
-    let nt = base.add(dos.e_lfanew as usize);
-    let fh = &*(nt.add(4) as *const IMAGE_FILE_HEADER);
-    #[cfg(target_pointer_width = "64")]
-    let size = (*(nt as *const IMAGE_NT_HEADERS64)).OptionalHeader.SizeOfImage as usize;
-    #[cfg(target_pointer_width = "32")]
-    let size = (*(nt as *const IMAGE_NT_HEADERS32)).OptionalHeader.SizeOfImage as usize;
-    let chave = format!("chrome.dll {:08x} {:x}", fh.TimeDateStamp, size);
-    let arq = std::env::var("APPDATA").map(|a| format!("{a}\\Shell\\gancho-abas.txt")).unwrap_or_default();
-    let secs = std::slice::from_raw_parts(nt.add(4 + std::mem::size_of::<IMAGE_FILE_HEADER>() + fh.SizeOfOptionalHeader as usize) as *const IMAGE_SECTION_HEADER, fh.NumberOfSections as usize);
-    let exec: Vec<(usize, usize)> = secs.iter().filter(|s| s.Characteristics.0 & 0x2000_0000 != 0).map(|s| (s.VirtualAddress as usize, s.Misc.VirtualSize as usize)).collect();
-    let somente_leitura: Vec<(usize, usize)> = secs.iter().filter(|s| s.Characteristics.0 & 0x2000_0000 == 0 && s.Characteristics.0 & 0x8000_0000 == 0 && s.Characteristics.0 & 0x4000_0000 != 0).map(|s| (s.VirtualAddress as usize, s.Misc.VirtualSize as usize)).collect();
-    let em_codigo = |v: usize| -> bool {
-        let b = base as usize;
-        v > b && exec.iter().any(|&(a, n)| v >= b + a && v < b + a + n)
-    };
-    let confere = |slot_rva: usize, func_rva: usize| -> Option<(usize, usize)> {
-        let ok_lim = slot_rva + 8 <= size && func_rva + 16 <= size && somente_leitura.iter().any(|&(a, n)| slot_rva >= a && slot_rva + std::mem::size_of::<usize>() <= a + n);
-        if !ok_lim {
-            return None;
-        }
-        let slot = base.add(slot_rva) as *const usize;
-        let func = base.add(func_rva);
-        (*slot == func as usize && std::slice::from_raw_parts(func, 16) == sig).then_some((slot as usize, func as usize))
-    };
-    // já procurado nesta versão
-    if let Ok(txt) = std::fs::read_to_string(&arq) {
-        for l in txt.lines() {
-            if let Some(resto) = l.strip_prefix(&chave) {
-                let v: Vec<usize> = resto.split_whitespace().filter_map(|x| usize::from_str_radix(x, 16).ok()).collect();
-                if v.len() == 2 {
-                    return confere(v[0], v[1]);
-                }
-                if resto.trim() == "-" {
-                    return None;
-                }
-            }
-        }
-    }
-    let grava = |linha: String| {
-        if arq.is_empty() {
-            return;
-        }
-        let mut txt = std::fs::read_to_string(&arq).unwrap_or_default();
-        let linhas: Vec<&str> = txt.lines().filter(|l| l.starts_with("chrome.dll")).collect();
-        // só as últimas versões (o Chrome se atualiza sozinho)
-        let mut novo: Vec<String> = linhas.iter().rev().take(5).rev().map(|s| s.to_string()).collect();
-        novo.push(linha);
-        txt = novo.join("\r\n") + "\r\n";
-        let _ = std::fs::write(&arq, txt);
-    };
-    // (1) a função: única, começo alinhado a 16
-    let mut funcs = Vec::new();
-    let s8 = u64::from_le_bytes(sig[..8].try_into().unwrap());
-    for &(a, n) in &exec {
-        let mut o = (a + 15) & !15;
-        while o + 16 <= a + n && funcs.len() < 2 {
-            let p = base.add(o);
-            if (p as *const u64).read_unaligned() == s8 && std::slice::from_raw_parts(p, 16) == sig {
-                funcs.push(o);
-            }
-            o += 16;
-        }
-    }
-    if funcs.len() != 1 {
-        grava(format!("{chave} -"));
-        return None;
-    }
-    let alvo = base as usize + funcs[0];
-    // (2) o único ponteiro para ela, numa tabela virtual grande
-    let w = std::mem::size_of::<usize>();
-    let mut slots = Vec::new();
-    for &(a, n) in &somente_leitura {
-        let mut o = (a + w - 1) & !(w - 1);
-        while o + w <= a + n && slots.len() < 2 {
-            if (base.add(o) as *const usize).read() == alvo {
-                slots.push(o);
-            }
-            o += w;
-        }
-    }
-    if slots.len() != 1 {
-        grava(format!("{chave} -"));
-        return None;
-    }
-    let s = slots[0];
-    let mut seguidos = 1;
-    let mut o = s;
-    while o >= w && seguidos < 200 && em_codigo((base.add(o - w) as *const usize).read()) {
-        seguidos += 1;
-        o -= w;
-    }
-    let mut o = s + w;
-    while o + w <= size && seguidos < 200 && em_codigo((base.add(o) as *const usize).read()) {
-        seguidos += 1;
-        o += w;
-    }
-    if seguidos < 100 {
-        grava(format!("{chave} -"));
-        return None;
-    }
-    grava(format!("{chave} {:x} {:x}", s, funcs[0]));
-    confere(s, funcs[0])
+    false
 }

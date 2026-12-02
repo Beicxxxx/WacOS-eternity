@@ -1350,6 +1350,10 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 return LRESULT(0);
             }
             let i = hit_item(p);
+            // PR #481 (Jop3r): o 2º Shift+clique rápido chega como duplo clique; é outro Shift+clique, não abrir
+            if w.0 & (MK_SHIFT.0 | MK_CONTROL.0) as usize == MK_SHIFT.0 as usize && hit_item_ex(p, true) >= 0 {
+                return SendMessageW(h, WM_LBUTTONDOWN, w, l);
+            }
             if i >= 0 {
                 s().drag = Drag::None;
                 if GetCapture() == h {
@@ -1462,7 +1466,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         }
         acoes::WM_APP_ZIPDONE => {
             let z = Box::from_raw(l.0 as *mut String);
-            acoes::on_zip_done(w.0 != 0, *z);
+            acoes::on_zip_done(w.0, *z);
             return LRESULT(0);
         }
         WM_APP_WARMUP => {
@@ -1791,7 +1795,10 @@ unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
             return;
         }
     }
-    let i = hit_item(p);
+    // PR #481 (Jop3r): Shift+clique (sem Ctrl) estende a seleção, acerta a caixa inteira do item e não arrasta
+    let ctrl = w.0 & MK_CONTROL.0 as usize != 0;
+    let shift = w.0 & MK_SHIFT.0 as usize != 0 && !ctrl;
+    let i = hit_item_ex(p, shift);
     s().drag_start_px = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
     if i < 0 && (s().view == View::Columns || s().view == View::Gallery) {
         // sem retângulo de seleção nessas visões
@@ -1804,16 +1811,19 @@ unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
     }
     let _ = KillTimer(h, T_SLOWRENAME);
     if i >= 0 {
+        if shift {
+            extend_click_selection(i);
+            s().drag = Drag::None;
+            invalidate();
+            return;
+        }
         let iu = i as usize;
         s().press_was_selected = s().items[iu].sel;
         s().press_was_only = s().items[iu].sel && sel_count() == 1;
-        if w.0 & MK_CONTROL.0 as usize != 0 {
+        if ctrl {
             s().items[iu].sel = !s().items[iu].sel;
             s().focus = i;
             s().anchor = i;
-        } else if w.0 & MK_SHIFT.0 as usize != 0 && s().anchor >= 0 {
-            select_range(s().anchor, i);
-            s().focus = i;
         } else if !s().items[iu].sel {
             select_only(i);
         } else {

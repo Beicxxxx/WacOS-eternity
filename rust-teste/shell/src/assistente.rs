@@ -59,7 +59,10 @@ pub fn dados() -> &'static mut Dados {
     let d = D.get().get_or_insert_with(Dados::default);
     if !d.lido {
         d.lido = true;
-        carrega(d);
+        // as fotos (guia, GitHub) não leem as tarefas, lembretes e memória reais: só o que o modo foto põe de exemplo
+        if !crate::shell::foto() {
+            carrega(d);
+        }
     }
     d
 }
@@ -184,6 +187,9 @@ fn carrega(d: &mut Dados) {
 }
 
 pub fn salva() {
+    if crate::shell::foto() {
+        return; // o modo foto não leu o arquivo: gravar apagaria os dados reais
+    }
     let d = dados();
     let mut t = String::new();
     for x in &d.tarefas {
@@ -488,6 +494,9 @@ pub fn ganha_xp(n: i32) -> bool {
 }
 /// o nome da conta do Windows (o primeiro), como o "Olá, ..." do app do vídeo
 pub fn primeiro_nome() -> String {
+    if crate::shell::foto() {
+        return "Alex".into(); // as fotos (guia, GitHub) com um perfil de exemplo, nunca o nome da conta
+    }
     static N: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     N.get_or_init(|| unsafe {
         use comum::windows::Win32::NetworkManagement::NetManagement::*;

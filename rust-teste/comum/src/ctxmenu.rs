@@ -140,6 +140,10 @@ fn log(s: &str) {
         f(s);
     }
 }
+/// o log do menu, para os módulos vizinhos (modernos)
+pub(crate) fn log_pub(s: &str) {
+    log(s);
+}
 static FONT: Global<String> = Global::new(String::new());
 static INIT: Global<bool> = Global::new(false);
 static FADE_MS: AtomicI32 = AtomicI32::new(160);
@@ -540,6 +544,8 @@ fn load_shell_menu(owner: HWND, folder: &str, paths: &[String], flags: u32) -> O
         Some(sm)
     }
 }
+/// os itens do menu moderno (issue #559) usam special a partir daqui
+const MODERNO: i32 = 1_000_000;
 fn verb_of(cm: &IContextMenu, cmd: u32) -> String {
     if !(ID_FIRST..=ID_LAST).contains(&cmd) {
         return String::new();
@@ -660,6 +666,18 @@ fn read_menu_items(cm: &IContextMenu, h: HMENU, depth: i32, no_text: &mut i32) -
             } else {
                 it.cmd = mi.wID;
                 it.verb = verb_of(cm, it.cmd);
+            }
+            if it.label.is_empty() && it.cmd != 0 {
+                // issue #559: extensões que desenham o próprio item (antivírus, editores) não têm texto legível; o
+                // texto de ajuda delas costuma ser o nome do comando
+                let mut v = [0u16; 256];
+                if (ID_FIRST..=ID_LAST).contains(&it.cmd) && cm.GetCommandString((it.cmd - ID_FIRST) as usize, GCS_HELPTEXTW, None, PSTR(v.as_mut_ptr() as *mut u8), 255).is_ok() {
+                    let t = clean_label(&from_w(&v));
+                    if !t.is_empty() && t.chars().count() <= 60 {
+                        log(&format!("  item sem texto (id={}): usando o texto de ajuda \"{t}\"", it.cmd));
+                        it.label = t;
+                    }
+                }
             }
             if it.label.is_empty() {
                 *no_text += 1;
@@ -2302,9 +2320,37 @@ pub fn show(owner: HWND, p: POINT, folder: &str, paths: &[String], full: bool) -
             }
         }
     }
+    // issue #559: os comandos do menu moderno do Windows 11 (IExplorerCommand dos apps empacotados), no fim
+    let ja: Vec<String> = items.iter().filter(|m| !m.sep && !m.header).map(|m| m.label.clone()).collect();
+    let modernos = crate::modernos::para(owner, folder, paths, &ja);
+    if let Some(m) = &modernos {
+        let mut add: Vec<MItem> = m.comandos.iter().enumerate().map(|(k, c)| MItem { label: c.titulo.clone(), special: MODERNO + k as i32, disabled: c.desativado, ..Default::default() }).collect();
+        match items.iter().position(|x| x.special == 1) {
+            // antes de "Mostrar todas as opções", no grupo dos extras
+            Some(at) => {
+                add.push(msep());
+                items.splice(at..at, add);
+            }
+            None => {
+                items.push(msep());
+                items.extend(add);
+            }
+        }
+    }
     let r = run_menu(owner, &mut items, p, t_show);
+    if let (Some(r), Some(m)) = (&r, &modernos) {
+        if r.special >= MODERNO && ((r.special - MODERNO) as usize) < m.comandos.len() {
+            let c = &m.comandos[(r.special - MODERNO) as usize];
+            let hr = unsafe { c.cmd.Invoke(&m.itens, None) };
+            log(&format!("Executado (menu moderno): {} → {:?}", c.titulo, hr));
+            res.chosen = true;
+            res.hr = hr.map(|_| 0).unwrap_or_else(|e| e.code().0);
+            *ACTIVE.get() = None;
+            return res;
+        }
+    }
     if let Some(r) = &r {
-        if r.special >= 100 {
+        if r.special >= 100 && r.special < MODERNO {
             res.chosen = true;
             res.extra = r.special - 100;
             *ACTIVE.get() = None;
@@ -2365,12 +2411,23 @@ pub fn dump_to_log(owner: HWND, path: &str, background: bool) -> bool {
     dump_tree(&raw, 0);
     log("== organizado ==");
     dump_tree(&organize(&raw), 0);
+    let ja: Vec<String> = raw.iter().map(|m| m.label.clone()).collect();
+    match crate::modernos::para(owner, path, &paths, &ja) {
+        Some(m) => {
+            log(&format!("== menu moderno ({}) ==", m.comandos.len()));
+            for c in &m.comandos {
+                log(&format!("  {}{}", c.titulo, if c.desativado { " (desativado)" } else { "" }));
+            }
+        }
+        None => log("== menu moderno: nenhum =="),
+    }
     *ACTIVE.get() = None;
     true
 }
 /// Carrega as extensões de menu de contexto antes do primeiro uso (o primeiro menu fica rápido).
 pub fn warmup(owner: HWND, folder: &str, file: &str) {
     let t0 = unsafe { GetTickCount() };
+    crate::modernos::preparar(); // os manifestos do menu moderno (issue #559)
     let prev = ACTIVE.get().take();
     if let Some(sm) = load_shell_menu(owner, folder, &[], CMF_NORMAL) {
         let mut subs = Vec::new();

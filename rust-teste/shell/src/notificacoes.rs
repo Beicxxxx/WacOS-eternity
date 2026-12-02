@@ -2288,6 +2288,11 @@ fn banner_ms() -> u64 {
 fn banners_on() -> bool {
     shell::setting("banners_mac", "1") != "0"
 }
+/// a Ilha Dinâmica mostra as notificações: o toast do Windows também sai, mesmo com os banners do Mac desligados
+/// (issue #567: o do Windows aparecia embaixo à direita e depois o da Ilha)
+fn avisos_na_ilha() -> bool {
+    ilha::on() && shell::setting("ilha_notificacoes", "1") != "0"
+}
 fn ban_target_y(i: usize) -> f32 {
     let mut y = top();
     for b in n().bans.iter().take(i) {
@@ -2774,8 +2779,11 @@ fn is_toast(h: HWND) -> bool {
     if shell::class_name(h) != "Windows.UI.Core.CoreWindow" {
         return false;
     }
+    // o título da janela do toast no idioma do Windows ("New notification", "Nova notificação", "Neue Benachrichtigung"...):
+    // antes só inglês e português, e nos outros o toast do Windows aparecia junto com o do WacOS (issue #567)
     let t = shell::window_text(h).to_lowercase();
-    if !t.contains("notification") && !t.contains("notifica") {
+    const TITULOS: [&str; 14] = ["notification", "notifica", "benachrichtigung", "уведомлен", "通知", "알림", "thông báo", "bildirim", "powiadomien", "notificación", "melding", "ilmoitus", "oznámení", "értesítés"];
+    if !TITULOS.iter().any(|x| t.contains(x)) {
         return false;
     }
     let mut pid = 0;
@@ -2787,7 +2795,7 @@ fn is_toast(h: HWND) -> bool {
     true
 }
 unsafe extern "system" fn on_toast(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    if obj != OBJID_WINDOW.0 || h.0.is_null() || !is_toast(h) || !banners_on() {
+    if obj != OBJID_WINDOW.0 || h.0.is_null() || !is_toast(h) || !(banners_on() || avisos_na_ilha()) {
         return;
     }
     let mut r = RECT::default();

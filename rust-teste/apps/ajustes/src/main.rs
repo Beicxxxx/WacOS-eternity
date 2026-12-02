@@ -2122,7 +2122,22 @@ fn barra_geo(max_s: f32) -> (f32, f32, f32, f32) {
     let by = top + (h - bh) * (a().scroll / max_s).clamp(0.0, 1.0);
     (top, h, by, bh)
 }
+/// PR #456 (Enesuygurs): a página encolheu (ex.: "Mostrar todas as resoluções" desligado em Telas). O content_h só é
+/// medido ao desenhar, e a rolagem ficava além do fim, com o pé da janela vazio até rolar de novo: volta e redesenha
+fn prende_rolo() {
+    let m = max_scroll();
+    if a().scroll <= m && a().scroll_target <= m {
+        return;
+    }
+    a().scroll = a().scroll.min(m);
+    a().scroll_target = a().scroll_target.min(m);
+    invalidate();
+}
 fn render(rt: &ID2D1RenderTarget) {
+    render_pagina(rt);
+    prende_rolo();
+}
+fn render_pagina(rt: &ID2D1RenderTarget) {
     if leo() {
         render_leopard(rt);
         return;
@@ -3317,7 +3332,31 @@ fn foto(pasta: &str, so: Option<String>) {
     }
 }
 
+/// issue #508: o Ajustes fechava sem deixar rastro (panic = "abort"): o lugar do pânico vai para bin\ajustes-panico.log
+fn instala_panico() {
+    std::panic::set_hook(Box::new(|info| {
+        use std::io::Write;
+        let st = unsafe { comum::windows::Win32::System::SystemInformation::GetLocalTime() };
+        let pilha = std::backtrace::Backtrace::force_capture();
+        let versao = std::env::current_exe().ok().and_then(|e| std::fs::read_to_string(e.with_file_name("versao.txt")).ok()).unwrap_or_default();
+        let base = unsafe { comum::windows::Win32::System::LibraryLoader::GetModuleHandleW(None).map(|m| m.0 as usize).unwrap_or(0) };
+        let txt = format!(
+            "=== {:04}-{:02}-{:02} {:02}:{:02}:{:02} pânico no Ajustes\n{info}\nversão: {}\nbase do WacOSSettings.exe: {base:#x}\n{pilha}\n\n",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, versao.trim().replace('\n', " / ")
+        );
+        if let Ok(exe) = std::env::current_exe() {
+            let p = exe.with_file_name("ajustes-panico.log");
+            if std::fs::metadata(&p).map(|m| m.len() > 1024 * 1024).unwrap_or(false) {
+                let _ = std::fs::remove_file(&p);
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+                let _ = f.write_all(txt.as_bytes());
+            }
+        }
+    }));
+}
 fn main() {
+    instala_panico();
     let args: Vec<String> = std::env::args().collect();
     let foto_dir = args.iter().position(|x| x == "--foto").and_then(|i| args.get(i + 1).cloned());
     FOTO.store(foto_dir.is_some(), Ordering::Relaxed);

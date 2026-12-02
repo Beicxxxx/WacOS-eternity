@@ -148,6 +148,8 @@ struct S {
     shn_id: u32,
     watch_stop: HANDLE,
     blocked: Vec<RECT>,
+    /// os retângulos dos widgets da última arrumação (issue #504)
+    widgets_vistos: Vec<RECT>,
     live: bool,
     live_last: u32,
     force_rebuild: bool,
@@ -219,6 +221,7 @@ fn s() -> &'static mut S {
         shn_id: 0,
         watch_stop: HANDLE::default(),
         blocked: Vec::new(),
+        widgets_vistos: Vec::new(),
         live: false,
         live_last: 0,
         force_rebuild: false,
@@ -728,9 +731,18 @@ fn cell_at(p: POINT) -> (i32, i32) {
     let r = ((p.y as f32 - w.top as f32 - MARGIN_T * k) / (m.cell_h * k)).floor() as i32;
     (c.clamp(0, cols() - 1), r.clamp(0, rows() - 1))
 }
-/// os widgets ainda não foram portados: nenhuma casa bloqueada
+/// issue #504: as casas embaixo dos widgets ficam bloqueadas (antes o ícone caía atrás do calendário e sumia)
 fn read_blocked() {
-    s().blocked.clear();
+    let st = s();
+    st.blocked.clear();
+    if st.foto.is_some() {
+        return;
+    }
+    let Some(p) = primary() else { return };
+    let (ox, oy) = (p.r.left, p.r.top);
+    for r in crate::widgets::areas() {
+        st.blocked.push(RECT { left: r.left - ox, top: r.top - oy, right: r.right - ox, bottom: r.bottom - oy });
+    }
 }
 fn blocked(col: i32, row: i32) -> bool {
     let c = cell_rect(col, row);
@@ -888,6 +900,9 @@ fn arrange(forget_saved: bool) {
     let mut taken: BTreeSet<(i32, i32)> = BTreeSet::new();
     let ok = |c: i32, r: i32, t: &BTreeSet<(i32, i32)>| c >= 0 && r >= 0 && c < cc && r < rr && !t.contains(&(c, r)) && !blocked(c, r);
     let mut rest = Vec::new();
+    // issue #504: quem tem lugar guardado mas não coube agora (casa embaixo de um widget, tela menor ao ligar, Dock ou
+    // barra ainda sem o tamanho) vai para outro lugar só por enquanto: o lugar guardado não é apagado
+    let mut provisorio: Vec<usize> = Vec::new();
     let lv = livre();
     for i in 0..st.items.len() {
         let it = &mut st.items[i];
@@ -896,7 +911,8 @@ fn arrange(forget_saved: bool) {
             rest.push(i);
             continue;
         }
-        if it.col < 0 {
+        // o lugar guardado manda (quem estava num lugar provisório volta quando o lugar dele fica livre)
+        if it.col < 0 || st.pos.get(&it.key).is_some_and(|&p| p != (it.col, it.row)) {
             if let Some(&(c, r)) = st.pos.get(&it.key) {
                 (it.col, it.row) = (c, r);
             }
@@ -909,6 +925,9 @@ fn arrange(forget_saved: bool) {
         if livre_ok || ok(it.col, it.row, &taken) {
             taken.insert((it.col, it.row)); // solto à mão: fica onde está, mesmo perto de outro
         } else {
+            if it.col >= 0 && st.pos.contains_key(&it.key) {
+                provisorio.push(i);
+            }
             (it.col, it.row) = (-1, -1);
             rest.push(i);
         }
@@ -948,7 +967,10 @@ fn arrange(forget_saved: bool) {
         taken.insert((bc, br));
     }
     let mut changed = forget_saved;
-    for it in &st.items {
+    for (i, it) in st.items.iter().enumerate() {
+        if provisorio.contains(&i) {
+            continue;
+        }
         if st.pos.get(&it.key) != Some(&(it.col, it.row)) {
             st.pos.insert(it.key.clone(), (it.col, it.row));
             changed = true;
@@ -2336,7 +2358,20 @@ fn item_menu(h: HWND, screen: POINT, idx: usize) {
     }
     // o menu do shell do Windows (extensões, Abrir com, Enviar para...) no visual do Mac, como no C++
     let shift = unsafe { comum::windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
+    // issue #556: "Adicionar ao Dock" também para programas e atalhos (.exe, .lnk), não só pastas
+    let progs = paths.iter().all(|p| apps::is_program_file(p));
+    let pastas = paths.iter().all(|p| std::path::Path::new(p).is_dir());
+    if progs || pastas {
+        ctxmenu::extra_next(vec![MItem::new(tr("Adicionar ao Dock"), 1).icon(0xE718)]);
+    }
     let r = ctxmenu::show(h, screen, &folder, &paths, shift);
+    ctxmenu::extra_next(Vec::new());
+    if r.extra == 1 {
+        let n = if progs { paths.iter().filter(|p| apps::pin_path(p, -1)).count() } else { dock::fixar_pastas(&paths) };
+        log!("mesa: {n} de {} itens adicionados ao Dock", paths.len());
+        dock::update();
+        return;
+    }
     if r.chosen || r.rename {
         if r.rename {
             if let Some(i) = s().items.iter().position(|it| it.path == paths[0]) {
@@ -3085,6 +3120,13 @@ fn tick() {
             log!("mesa: ícones da mesa do Explorador escondidos (a mesa do WacOS mostra os dela)");
         }
         refresh_live_labels(); // com ele, a cor dos nomes acompanha o papel de parede (PR #270)
+        // issue #504: um widget apareceu, sumiu ou mudou de lugar: os ícones saem de baixo dele (e voltam quando ele sai)
+        let w = crate::widgets::areas();
+        if w != s().widgets_vistos && !s().items.is_empty() {
+            s().widgets_vistos = w;
+            arrange(false);
+            redraw();
+        }
     }
     // sem o ajuste: fundo (o padrão). Sem Explorador nenhum na sessão o Windows não liga o desfoque
     let mut opt = shell::setting("explorer", "");

@@ -87,6 +87,7 @@ static SIRI_PRONTA: AtomicBool = AtomicBool::new(false);
 /// último aviso que o gancho do teclado recebeu (GetTickCount): o vigia compara com o Raw Input
 static GANCHO_VISTO: AtomicU32 = AtomicU32::new(0);
 fn update_keyboard_remap() {
+    crate::teclas::recarregar(); // issue #568: os atalhos escolhidos em Ajustes > Teclado
     SWAP_LEFT_MODS.store(shell::setting("trocar_alt_ctrl_esquerdos", "0") == "1", Ordering::Relaxed);
     MAC_SPACE_KEYS.store(shell::setting("atalhos_espaco_mac", "0") == "1", Ordering::Relaxed);
     let stop = shell::setting("parar_mapeamentos_externos", "0") == "1";
@@ -337,6 +338,31 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
     let mods = || down_now(VK_CONTROL) || down_now(VK_SHIFT) || down_now(VK_MENU);
     let (ctrl, shift, alt) = (down_now(VK_CONTROL), down_now(VK_SHIFT), down_now(VK_MENU));
+    // issue #568: os atalhos escolhidos pelo usuário valem antes dos fixos
+    let tecla_mod = [VK_LWIN, VK_RWIN, VK_LCONTROL, VK_RCONTROL, VK_CONTROL, VK_LMENU, VK_RMENU, VK_MENU, VK_LSHIFT, VK_RSHIFT, VK_SHIFT].iter().any(|v| v.0 as u32 == vk);
+    if !tecla_mod {
+        if !down && TECLA_PROPRIA.load(Ordering::Relaxed) == vk {
+            TECLA_PROPRIA.store(0, Ordering::Relaxed);
+            return LRESULT(1);
+        }
+        if down {
+            let m = (ctrl as u8 * crate::teclas::CTRL) | (alt as u8 * crate::teclas::ALT) | (shift as u8 * crate::teclas::SHIFT) | ((st.win_down || down_now(VK_LWIN) || down_now(VK_RWIN)) as u8 * crate::teclas::WIN);
+            if let Some(a) = crate::teclas::procura(m, vk) {
+                if TECLA_PROPRIA.swap(vk, Ordering::Relaxed) != vk {
+                    if alt && m & crate::teclas::WIN == 0 {
+                        inject(0xE8, false); // a tecla muda: o Alt solto não vira um "Alt sozinho" no app da frente
+                        inject(0xE8, true);
+                    }
+                    dispara_acao(a);
+                }
+                if st.win_down {
+                    st.win_combo = true;
+                    st.win_eaten = true; // o Iniciar não abre ao soltar o Win
+                }
+                return LRESULT(1);
+            }
+        }
+    }
     if win {
         // a tecla segue para o Windows desde que desce (AltSnap e afins a veem segurada); ao soltar, a tecla muda (0xE8)
         // antes do Win: o Windows não vê um Win "sozinho" e o Iniciar não abre
@@ -349,7 +375,8 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if st.win_down {
             st.win_down = false;
             if !st.win_combo && k.time.wrapping_sub(st.win_at) <= 1000 {
-                post(WM_APP_LAUNCHPAD, 0, 0); // sozinha: Launchpad/Spotlight
+                // sozinha: a ação escolhida em Ajustes > Teclado (padrão: Launchpad; issue #568 pediu o Spotlight)
+                dispara_acao(crate::teclas::win_sozinha());
             }
             // combinação que foi para o Windows (Win+V, Win+.): ele mesmo não abre o Iniciar (issue #27)
             if st.win_passed && !st.win_eaten {
@@ -567,6 +594,31 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
     next()
 }
+/// issue #568: a ação de um atalho escolhido pelo usuário (código = índice em teclas::ACOES + 1). Só avisos postados:
+/// o gancho não pode demorar
+fn dispara_acao(a: u8) {
+    unsafe {
+        let painel = || RegisterWindowMessageW(w!("ShellAbrirPainel"));
+        match a {
+            1 => post(WM_APP_LAUNCHPAD, 0, 0),
+            2 => post(WM_APP_SPOTLIGHT, 0, 0),
+            3 => post(WM_APP_MISSION, 0, 0),
+            4 => post(WM_APP_SIRI, 0, 0),
+            5 => crate::ilha::assistente(),
+            6 => post(painel(), 9, 0),
+            7 => post(painel(), 10, 0),
+            8 => post(WM_APP_SETTINGS, 0, 0),
+            9 => post(WM_APP_WINKEY, 'E' as usize, 0),
+            10 => post(WM_APP_WINKEY, 'D' as usize, 0),
+            11 => post(WM_APP_CAPTURA, 5, 0),
+            12 => post(WM_APP_MONITOR, 0, 0),
+            13 => post(WM_APP_LOCK, 0, 0),
+            _ => {}
+        }
+    }
+}
+/// a tecla do atalho próprio apertada: o soltar dela também é nosso (o app da frente não vê só a metade)
+static TECLA_PROPRIA: AtomicU32 = AtomicU32::new(0);
 /// log de fora do gancho (escrever no disco dentro dele pode estourar o LowLevelHooksTimeout)
 fn log_fora(t: String) {
     std::thread::spawn(move || log!("{t}"));
@@ -638,28 +690,38 @@ unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
     if (t.wrapping_sub(visto) as i32) <= 300 {
         return DefWindowProcW(h, m, w_, l);
     }
+    // build-63 (#539 #530 #535): repor o gancho a cada duas teclas perdidas punha o WacOS na frente de outras
+    // ferramentas com gancho próprio (ExplorerPatcher, PowerToys, AutoHotkey), que comem algumas teclas antes dele, e a
+    // tecla Windows virava Launchpad + Iniciar. Agora só um gancho morto de verdade é reposto: 8+ teclas físicas seguidas,
+    // ao longo de 2 s ou mais, sem o gancho ver nenhuma tecla nesse tempo
     static FALTAS: AtomicU32 = AtomicU32::new(0);
+    static FALTA_DESDE: AtomicU32 = AtomicU32::new(0);
+    static VISTO_NA_1A: AtomicU32 = AtomicU32::new(0);
     static ULT_LOG: AtomicU32 = AtomicU32::new(0);
     static ULT_POS: AtomicU32 = AtomicU32::new(0);
     let alt_tab = kb.VKey == VK_TAB.0 && GetAsyncKeyState(VK_MENU.0 as i32) < 0;
     let agora = GetTickCount();
     if let Some(exe) = frente_elevada() {
-        if alt_tab || agora.wrapping_sub(ULT_LOG.load(Ordering::Relaxed)) > 60000 {
+        FALTAS.store(0, Ordering::Relaxed);
+        if alt_tab && agora.wrapping_sub(ULT_LOG.load(Ordering::Relaxed)) > 10000 {
             ULT_LOG.store(agora, Ordering::Relaxed);
-            log_fora(format!("teclado: {exe} (de administrador) na frente: o Windows não passa as teclas dela ao Shell{}", if alt_tab { "; o Alt+Tab foi o do Windows" } else { "" }));
+            log_fora(format!("teclado: {exe} (de administrador) na frente: o Windows não passa as teclas dela ao Shell; o Alt+Tab foi o do Windows"));
         }
         return DefWindowProcW(h, m, w_, l);
     }
+    // a sequência recomeça se o gancho viu qualquer tecla desde a primeira falta (então ele está vivo)
+    if FALTAS.load(Ordering::Relaxed) == 0 || VISTO_NA_1A.load(Ordering::Relaxed) != visto {
+        FALTAS.store(0, Ordering::Relaxed);
+        FALTA_DESDE.store(t, Ordering::Relaxed);
+        VISTO_NA_1A.store(visto, Ordering::Relaxed);
+    }
     let f = FALTAS.fetch_add(1, Ordering::Relaxed) + 1;
-    // duas teclas seguidas fora do gancho (uma pode ser só um atraso): põe de novo, no máximo a cada 5 s
-    if f >= 2 || alt_tab {
-        if agora.wrapping_sub(ULT_POS.load(Ordering::Relaxed)) > 5000 {
-            ULT_POS.store(agora, Ordering::Relaxed);
-            FALTAS.store(0, Ordering::Relaxed);
-            poe_gancho();
-            GANCHO_VISTO.store(agora, Ordering::Relaxed);
-            log_fora(format!("teclado: o Windows tirou o gancho do teclado (tempo esgotado: Shell ou PC ocupado); posto de novo{}", if alt_tab { ". Este Alt+Tab foi o do Windows" } else { "" }));
-        }
+    if f >= 8 && t.wrapping_sub(FALTA_DESDE.load(Ordering::Relaxed)) >= 2000 && agora.wrapping_sub(ULT_POS.load(Ordering::Relaxed)) > 30000 {
+        ULT_POS.store(agora, Ordering::Relaxed);
+        FALTAS.store(0, Ordering::Relaxed);
+        poe_gancho();
+        GANCHO_VISTO.store(agora, Ordering::Relaxed);
+        log_fora(format!("teclado: o gancho do teclado parou de receber as teclas ({f} seguidas sem ele): posto de novo"));
     }
     DefWindowProcW(h, m, w_, l)
 }

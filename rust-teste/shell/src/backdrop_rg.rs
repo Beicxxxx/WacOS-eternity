@@ -197,6 +197,41 @@ pub mod rg {
             set_active(false); // fecha todas as capturas; o reload abre de novo
         }
     }
+    /// issue #522: logo depois de ligar o PC a captura às vezes ainda não responde, o vidro real desistia para a sessão
+    /// inteira e ficava o fosco. Agora desiste por um tempo e tenta de novo (20, 40 e 60 s; depois fica o fosco)
+    fn desistir(r: &mut Rg) {
+        if r.sem_captura {
+            return;
+        }
+        r.sem_captura = true;
+        static TENTATIVAS: AtomicI32 = AtomicI32::new(0);
+        let n = TENTATIVAS.fetch_add(1, Ordering::Relaxed);
+        if n < 3 {
+            log!("vidro real: a captura não respondeu; fica o fosco e tento de novo em {} s ({}ª vez)", 20 * (n + 1), n + 1);
+            unsafe {
+                SetTimer(None, 0, 20000 * (n as u32 + 1), Some(tentar_de_novo));
+            }
+        } else {
+            log!("vidro real: a captura não respondeu de novo; fica o fosco nesta sessão");
+        }
+    }
+    unsafe extern "system" fn tentar_de_novo(_: HWND, _: u32, id: usize, _: u32) {
+        let _ = KillTimer(None, id);
+        let r = rg();
+        if !r.sem_captura {
+            return;
+        }
+        log!("vidro real: tentando a captura de novo");
+        r.sem_captura = false;
+        r.cap_failed.clear();
+        r.app_recusada = false;
+        r.sem_caps_at = 0;
+        r.vazio_at = 0;
+        super::reload();
+    }
+    /// quantas janelas de cima ficam capturadas mesmo sem aparecer atrás do vidro (issue #549: cada captura guarda dois
+    /// quadros do tamanho da janela, ~40 MB numa janela maximizada em 3440x1440; eram 6, ~150 MB só delas)
+    const SEMPRE: usize = 3;
     pub fn set_sem_ritmo(v: bool) {
         SEM_RITMO.store(v, Ordering::Relaxed);
     }
@@ -357,10 +392,20 @@ pub mod rg {
                 }
             }
             poll(true); // a lista de janelas, 4 vezes/s
-            let hs: Vec<isize> = st().entries.iter().filter(|(_, e)| e.real && IsWindowVisible(e.hwnd).as_bool()).map(|(k, _)| *k).collect();
+            let hs: Vec<isize> = st().entries.iter().filter(|(_, e)| (e.real || e.real_fora) && IsWindowVisible(e.hwnd).as_bool()).map(|(k, _)| *k).collect();
             for k in hs {
                 if let Some(e) = st().entries.get_mut(&k) {
-                    if win_rect(e.hwnd) != e.last_rect {
+                    // issue #538: a peça passou para outro monitor (ou voltou): fosco lá, vidro real aqui
+                    let dentro = no_monitor(e.hwnd);
+                    if e.real && !dentro {
+                        use_(e, true);
+                        continue;
+                    }
+                    if e.real_fora && dentro {
+                        use_(e, true);
+                        continue;
+                    }
+                    if e.real && win_rect(e.hwnd) != e.last_rect {
                         redraw(e);
                     }
                 }
@@ -642,7 +687,7 @@ pub mod rg {
             } else if r.sem_caps_at == 0 {
                 r.sem_caps_at = tick();
             } else if tick().wrapping_sub(r.sem_caps_at) > 3000 && !r.cap_ja_funcionou {
-                r.sem_captura = true;
+                desistir(r);
             }
         }
         let got: Vec<(isize, Option<Arc<WinCap>>)> = std::mem::take(&mut *READY.lock().unwrap());
@@ -658,7 +703,7 @@ pub mod rg {
                     r.app_recusada = true;
                 }
                 if !r.cap_ja_funcionou && r.papel.is_none() && ["SequoiaMesa", "Progman", "WorkerW"].contains(&cl.as_str()) {
-                    r.sem_captura = true;
+                    desistir(r);
                 }
                 r.cap_failed.insert(*h, tick());
             }
@@ -666,7 +711,7 @@ pub mod rg {
         let mut want: Vec<isize> = Vec::new();
         let any_glass = st().entries.values().any(|e| e.real && unsafe { IsWindowVisible(e.hwnd).as_bool() });
         if any_glass {
-            // As 6 de cima ficam sempre (o Alt+Tab traz uma delas e o vidro já tem o quadro); das outras, só as que
+            // As SEMPRE de cima ficam sempre (o Alt+Tab traz uma delas e o vidro já tem o quadro); das outras, só as que
             // aparecem atrás de alguma peça de vidro (não cobertas ali pelas janelas opacas de cima)
             struct Cx {
                 out: Vec<isize>,
@@ -714,8 +759,8 @@ pub mod rg {
                 if r.right - r.left < 2 || r.bottom - r.top < 2 || inter(&r, &cx.mon).is_none() {
                     return TRUE;
                 }
-                if !mesa && cx.out.len() >= 6 {
-                    // além das 6 de cima: só se alguma parte dela aparece atrás de uma peça
+                if !mesa && cx.out.len() >= SEMPRE {
+                    // além das de cima: só se alguma parte dela aparece atrás de uma peça
                     let b = offset(r, -cx.mon.left, -cx.mon.top);
                     let mut aparece = false;
                     for a in &cx.areas {
@@ -984,7 +1029,7 @@ pub mod rg {
             } else if r.vazio_at == 0 {
                 r.vazio_at = tick();
             } else if tick().wrapping_sub(r.vazio_at) > 3000 && !r.cap_ja_funcionou {
-                r.sem_captura = true;
+                desistir(r);
             }
         }
         if r.caps.len() as i64 != r.last_n || hr.is_err() {
@@ -1636,9 +1681,19 @@ pub mod rg {
     }
 
     /// liga o vidro real numa peça (ou volta ao fosco): a superfície do tamanho da janela vira o fundo
+    /// o centro da janela está no monitor da montagem? (o vidro real só monta o fundo do monitor principal)
+    fn no_monitor(h: HWND) -> bool {
+        let w = win_rect(h);
+        let m = rg().mon;
+        let (cx, cy) = ((w.left + w.right) / 2, (w.top + w.bottom) / 2);
+        m.right <= m.left || (cx >= m.left && cx < m.right && cy >= m.top && cy < m.bottom)
+    }
     pub(super) fn use_(e: &mut Entry, want: bool) {
         let r = rg();
         let want = want && r.ok && r.active;
+        // issue #538: noutro monitor o fundo montado não existe (ficava só transparente, sem desfoque): fica o fosco
+        e.real_fora = want && !no_monitor(e.hwnd);
+        let want = want && !e.real_fora;
         if want && e.w >= 1.0 && e.h >= 1.0 {
             let (ww, hh) = (e.w.ceil() as i32, e.h.ceil() as i32);
             let res = (|| -> Result<()> {

@@ -855,29 +855,38 @@ fn layout() {
     let (m, r) = (st.large / st.tile, if tahoe() { 3.5 } else { 2.6 });
     let mut wv = Vec::new();
     let mut total = pad_x() * 2.0;
+    // issue #532: a largura com a ampliação inteira (o fundo é outra janela e chega um quadro depois dos ícones: na
+    // entrada da ampliação ele já nasce do tamanho final e os ícones crescem por dentro dele, sem sair pela borda)
+    let mut total_cheio = pad_x() * 2.0;
     let mx = if st.mouse_x >= 0.0 { st.mouse_x } else { st.last_mouse_x };
     for i in 0..st.items.len() {
         let mut s = 1.0;
+        let mut s_cheio = 1.0;
         let kind = st.items[i].kind;
         if st.magnify && mx >= 0.0 && st.mag_amt > 0.001 && kind != Kind::Sep && !st.dragging {
             let dd = (mx - (left0 + c0[i])).abs() / slot;
             if dd < r {
                 let k = (dd / r * std::f32::consts::PI / 2.0).cos();
                 s = 1.0 + (m - 1.0) * k * k * st.mag_amt;
+                s_cheio = 1.0 + (m - 1.0) * k * k;
             }
         }
         let mut sep_s = 1.0;
+        let mut sep_cheio = 1.0;
         if tahoe() && st.magnify && mx >= 0.0 && st.mag_amt > 0.001 && kind == Kind::Sep && !st.dragging {
             let dd = (mx - (left0 + c0[i])).abs() / slot;
             if dd < r {
                 let k = (dd / r * std::f32::consts::PI / 2.0).cos();
                 sep_s = 1.0 + (40.0 / 31.0 - 1.0) * k * k * st.mag_amt;
+                sep_cheio = 1.0 + (40.0 / 31.0 - 1.0) * k * k;
             }
         }
         st.items[i].size = if kind == Kind::Sep { 0.0 } else { st.tile * s };
         let it = st.items[i];
-        wv.push(if kind == Kind::Sep { sep_w() * sep_s } else { slot * s * if kind == Kind::MinWin { slot_factor(&it) } else { app_factor(&it) } });
+        let fator = if kind == Kind::MinWin { slot_factor(&it) } else { app_factor(&it) };
+        wv.push(if kind == Kind::Sep { sep_w() * sep_s } else { slot * s * fator });
         total += *wv.last().unwrap();
+        total_cheio += if kind == Kind::Sep { sep_w() * sep_cheio } else { slot * s_cheio * fator };
     }
     // arrastando um app fixo: os outros abrem espaço ao vivo onde ele cairia
     let mut order: Vec<usize> = (0..st.items.len()).collect();
@@ -961,7 +970,8 @@ fn layout() {
     let h = win_h();
     let hide = (1.0 - anim::ease_in_out(st.reveal)) * (st.tile + pad_top() + pad_bottom() + margin() + 2.0);
     let bottom = h - margin() + hide;
-    st.bg = rf((w - total) / 2.0, bottom - (st.tile + pad_top() + pad_bottom()), (w + total) / 2.0, bottom);
+    let largura = if st.magnify && st.mouse_x >= 0.0 && st.mag_amt < 0.999 && !st.dragging { total.max(total_cheio) } else { total };
+    st.bg = rf((w - largura) / 2.0, bottom - (st.tile + pad_top() + pad_bottom()), (w + largura) / 2.0, bottom);
 }
 fn reset_bmps(rt: &ID2D1RenderTarget) {
     let k = ui::chave_alvo(rt);

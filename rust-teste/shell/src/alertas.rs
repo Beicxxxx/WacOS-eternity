@@ -1144,6 +1144,12 @@ pub fn confirm(titulo: &str, texto: &str, botao: &str, ok: Box<dyn FnOnce()>, ic
     show((mi.rcWork.left + mi.rcWork.right) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 3);
     g().target = HWND::default();
 }
+/// aviso do próprio Shell com um botão só (o "Sobre" dos apps do WacOS, issue #548): fecha no OK, Esc ou Enter
+pub fn informar(titulo: &str, texto: &str, icone: &str) {
+    confirm(titulo, texto, &tr("OK"), Box::new(|| {}), icone);
+    g().single = true;
+    paint();
+}
 fn is_delete_dialog(h: HWND) -> bool {
     if class_of(h) != "#32770" {
         return false;

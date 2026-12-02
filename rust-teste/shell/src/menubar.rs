@@ -993,6 +993,25 @@ fn clock_text() -> String {
         }
     }
 }
+/// o tamanho de verdade do HICON (16, 20, 24, 32...): a largura do bitmap colorido ou, nos monocromáticos, da máscara
+fn icone_tamanho(ic: HICON) -> u32 {
+    unsafe {
+        let mut ii = ICONINFO::default();
+        if GetIconInfo(ic, &mut ii).is_err() {
+            return 0;
+        }
+        let mut bm = BITMAP::default();
+        let alvo = if !ii.hbmColor.is_invalid() { ii.hbmColor } else { ii.hbmMask };
+        let n = if !alvo.is_invalid() && GetObjectW(alvo, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) != 0 { bm.bmWidth.max(0) as u32 } else { 0 };
+        if !ii.hbmColor.is_invalid() {
+            let _ = DeleteObject(ii.hbmColor);
+        }
+        if !ii.hbmMask.is_invalid() {
+            let _ = DeleteObject(ii.hbmMask);
+        }
+        n
+    }
+}
 /// ícones de status: HICON → BGRA pré-multiplicado (desenhado sobre preto e sobre branco, 4× maior e reduzido)
 pub fn icon_pixels(ic: HICON, px: u32) -> Vec<u8> {
     if let Some(c) = s().icon_cache.iter().find(|c| c.0 == ic.0 as isize && c.1 == px) {
@@ -1001,8 +1020,14 @@ pub fn icon_pixels(ic: HICON, px: u32) -> Vec<u8> {
     if s().icon_cache.len() > 64 {
         s().icon_cache.clear();
     }
-    const SS: u32 = 4;
-    let r = px * SS;
+    // PR #459 (Enesuygurs): o ícone pequeno da bandeja (16 px a 100%, 20/24/32 nas outras escalas) só um pouco menor
+    // que px era esticado 16→17 e cada pixel virava a mistura de dois (borrado). Esse vai 1:1, centrado, sem esticar
+    let nat = icone_tamanho(ic);
+    let exato = nat != 0 && nat <= px && nat + 4 >= px;
+    let ss: u32 = if exato { 1 } else { 4 };
+    let r = px * ss;
+    let off = if exato { ((px - nat) / 2) as i32 } else { 0 };
+    let dsz = if exato { nat as i32 } else { r as i32 };
     let mut out = vec![0u8; (px * px * 4) as usize];
     unsafe {
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: r as i32, biHeight: -(r as i32), biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
@@ -1014,18 +1039,18 @@ pub fn icon_pixels(ic: HICON, px: u32) -> Vec<u8> {
             if !pb.is_null() && !pw.is_null() {
                 std::ptr::write_bytes(pw as *mut u8, 0xFF, (r * r * 4) as usize);
                 let old = SelectObject(dc, b);
-                let _ = DrawIconEx(dc, 0, 0, ic, r as i32, r as i32, 0, None, DI_NORMAL);
+                let _ = DrawIconEx(dc, off, off, ic, dsz, dsz, 0, None, DI_NORMAL);
                 SelectObject(dc, w);
-                let _ = DrawIconEx(dc, 0, 0, ic, r as i32, r as i32, 0, None, DI_NORMAL);
+                let _ = DrawIconEx(dc, off, off, ic, dsz, dsz, 0, None, DI_NORMAL);
                 SelectObject(dc, old);
                 let bb = std::slice::from_raw_parts(pb as *const u8, (r * r * 4) as usize);
                 let ww = std::slice::from_raw_parts(pw as *const u8, (r * r * 4) as usize);
                 for y in 0..px {
                     for x in 0..px {
                         let (mut sb, mut sg, mut sr, mut sa) = (0u32, 0u32, 0u32, 0u32);
-                        for dy in 0..SS {
-                            for dx in 0..SS {
-                                let i = (((y * SS + dy) * r + (x * SS + dx)) * 4) as usize;
+                        for dy in 0..ss {
+                            for dx in 0..ss {
+                                let i = (((y * ss + dy) * r + (x * ss + dx)) * 4) as usize;
                                 let a = 255 - (ww[i + 1] as i32 - bb[i + 1] as i32).clamp(0, 255); // alfa = 1 - (branco - preto)
                                 sb += bb[i] as u32;
                                 sg += bb[i + 1] as u32;
@@ -1033,7 +1058,7 @@ pub fn icon_pixels(ic: HICON, px: u32) -> Vec<u8> {
                                 sa += a as u32;
                             }
                         }
-                        let n = SS * SS;
+                        let n = ss * ss;
                         let o = ((y * px + x) * 4) as usize;
                         out[o + 3] = ((sa + n / 2) / n) as u8;
                         out[o] = ((sb + n / 2) / n).min(out[o + 3] as u32) as u8;
@@ -1607,10 +1632,14 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     if !baterias.is_empty() {
         draw_bluetooth(&mut r);
     }
-    // como no Mac: só quem tem Wi-Fi; no cabo, o Wi-Fi desconectado não aparece
-    if st.wlan && (st.wifi_on || !st.wired) && shell::setting("barra_wifi", "1") == "1" {
+    // PR #458 (Enesuygurs, issue #409): o ícone de rede aparece sempre com "Mostrar na Barra de Menus" ligado. Antes sumia
+    // no cabo com o Wi-Fi desconectado e em quem não tem placa Wi-Fi, e não havia ícone de Ethernet.
+    // Wi-Fi conectado > cabo (Ethernet) > Wi-Fi riscado
+    if shell::setting("barra_wifi", "1") == "1" {
         let bx = slot(18.0, Kind::Net, 0, &mut r);
-        if !sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, bx, 14.0) {
+        if st.wired && !st.wifi_on {
+            glyph(0xE839, bx); // Ethernet (Segoe Fluent Icons e MDL2 Assets)
+        } else if !sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, bx, 14.0) {
             glyph(0xE701, bx);
         }
     }
@@ -2028,10 +2057,18 @@ fn run(id: i32, app: Option<&mut App>) {
             }), icone_pc()),
             109 => crate::quit("menu do logo"),
             200 => {
-                if let Some(a) = &app {
-                    if !a.exe.is_empty() {
-                        shell::abrir(Some("properties"), &a.exe, "", "", SW_SHOWNORMAL);
-                    }
+                // issue #548: o Sobre do Finder (e dos apps do WacOS) abria as Propriedades do Windows do .exe, uma
+                // folha que ficava presa na tela. Agora é um aviso próprio com o ícone, o nome e a versão do WacOS
+                let dir = shell::dir().to_lowercase();
+                let proprio = app.as_ref().is_none_or(|a| a.finder || a.exe.is_empty() || a.exe.to_lowercase().starts_with(&dir));
+                if proprio {
+                    let nome = app.as_ref().map(|a| if a.finder { "Finder".to_string() } else { a.name.clone() }).unwrap_or_else(|| "Finder".into());
+                    let exe = app.as_ref().filter(|a| !a.finder && !a.exe.is_empty()).map(|a| a.exe.clone()).unwrap_or_else(|| format!("{}\\{}", shell::dir(), comum::nomes::EXE_FINDER));
+                    let v = crate::novidades::versao();
+                    let texto = format!("{} {}\nWacOS", tr("Versão"), if v.is_empty() { "dev".to_string() } else { v });
+                    crate::alertas::informar(&nome, &texto, &exe);
+                } else if let Some(a) = &app {
+                    shell::abrir(Some("properties"), &a.exe, "", "", SW_SHOWNORMAL);
                 }
             }
             201 => {
@@ -2143,7 +2180,20 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
     id
 }
 fn click(p: Ponto, right: bool) {
-    let Some(hit) = bs().hits.iter().position(|h| p.x >= h.r.left && p.x < h.r.right) else { return };
+    let achado = bs().hits.iter().position(|h| p.x >= h.r.left && p.x < h.r.right);
+    // PR #552 (Enesuygurs): clicar na barra fecha os painéis abertos pelos outros botões (Som, Central de Controle,
+    // Notificações): a barra não ativa, então eles não percebiam o clique. O botão do próprio painel continua alternando
+    let tipo = achado.map(|i| bs().hits[i].kind);
+    if tipo != Some(Kind::Sound) && som::is_open() {
+        som::toggle(RECT::default());
+    }
+    if !(tipo == Some(Kind::Cc) && !right) && central::is_open() {
+        central::toggle();
+    }
+    if !(tipo == Some(Kind::Clock) && !right) && notificacoes::is_open() {
+        notificacoes::toggle();
+    }
+    let Some(hit) = achado else { return };
     let hit = hit as i32;
     if !right && hit == s().closed_hit && unsafe { GetTickCount() }.wrapping_sub(s().closed_hit_at) < 400 {
         s().closed_hit = -1; // clique no mesmo título: só fechou
@@ -2214,6 +2264,10 @@ fn click(p: Ponto, right: bool) {
             // lista dos ícones guardados: abrir, menu do app, mostrar na barra (botão direito da Central também)
             let icons = tray::icons();
             let mut items = Vec::new();
+            // PR #517 (Enesuygurs): os ícones já desenhados na barra vão para um submenu "Barra de Menus", para não
+            // aparecerem duas vezes na lista (a » mostra primeiro os que não couberam)
+            let na_barra: Vec<i32> = bs().hits.iter().filter(|x| x.kind == Kind::Tray).map(|x| x.index).collect();
+            let mut da_barra = Vec::new();
             for (i, t) in icons.iter().enumerate() {
                 if t.hidden || t.icon.0.is_null() || tray::is_privacy(t) {
                     continue;
@@ -2238,7 +2292,19 @@ fn click(p: Ponto, right: bool) {
                 // issue #447: fechar o app de segundo plano direto daqui (antes só pelo "Menu do App", achando o Sair dele)
                 item.sub.push(sep());
                 item.sub.push(it(&tr("Encerrar"), 1006 + i * 8));
-                items.push(item);
+                if na_barra.contains(&i) {
+                    da_barra.push(item);
+                } else {
+                    items.push(item);
+                }
+            }
+            if !da_barra.is_empty() {
+                if !items.is_empty() {
+                    items.push(sep());
+                }
+                let mut barra = it(&tr("Barra de Menus"), 0);
+                barra.sub = da_barra;
+                items.push(barra);
             }
             let id = show_at(hit, &items);
             if id >= 1000 {
@@ -2268,7 +2334,8 @@ fn click(p: Ponto, right: bool) {
         Kind::Net => {
             let st = s().st.clone();
             let ssid = if st.ssid.is_empty() { tr("Conectado") } else { st.ssid };
-            let t = if st.wifi_on { format!("Wi-Fi: {ssid}") } else { "Ethernet".into() };
+            // o ícone aparece também sem conexão nenhuma: aí o menu diz que o Wi-Fi não está conectado (PR #458)
+            let t = if st.wifi_on { format!("Wi-Fi: {ssid}") } else if st.wired { "Ethernet".into() } else { tr("Wi-Fi: Não conectado") };
             if show_at(hit, &[it(&t, 0).disabled(true), sep(), it(&tr("Ajustes de Rede…"), 1)]) != 0 {
                 open("ms-settings:network", "");
             }
@@ -2377,7 +2444,7 @@ pub fn render_all() {
 fn render_if_changed() {
     let st = &s().st;
     let mut sig = format!("{}|{}|{}|{}", s().app_name, clock_text(), ui::dark() as i32, s().titles.join(""));
-    sig += &format!("|{}{}{}{}{}{}{}|{}|{}|{}|{}", st.wlan as i32, st.wifi_on as i32, st.batt as i32, st.charging as i32, st.bt as i32, st.sound as i32, st.muted as i32, st.pct, (st.vol * 3.0).round(), st.hkl, st.phones as i32);
+    sig += &format!("|{}{}{}{}{}{}{}{}|{}|{}|{}|{}", st.wlan as i32, st.wifi_on as i32, st.wired as i32, st.batt as i32, st.charging as i32, st.bt as i32, st.sound as i32, st.muted as i32, st.pct, (st.vol * 3.0).round(), st.hkl, st.phones as i32);
     for t in tray::icons() {
         sig += &format!("|{}{}{}", t.icon.0 as isize, t.hidden as i32, is_shown(&t) as i32);
     }
@@ -3024,27 +3091,12 @@ pub fn top_inset() -> i32 {
         height()
     }
 }
-/// as barras dos outros monitores não batem com os monitores de agora (quantos e onde)
+/// quantas barras dos outros monitores faltam ou sobram (só a contagem: a posição é do WM_DISPLAYCHANGE; comparar a
+/// posição refazia as barras a cada 10 s se uma nunca batesse, e cada refazer as punha por cima de tudo: #536)
 fn monitores_mudaram() -> bool {
     let n = unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1) as usize;
     let quer = if all_monitors() && !embaixo() { n - 1 } else { 0 };
-    if s().extras.len() != quer {
-        return true;
-    }
-    for b in s().extras.clone() {
-        unsafe {
-            let hm = MonitorFromWindow(b, MONITOR_DEFAULTTONULL);
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let mut r = RECT::default();
-            if hm.0.is_null() || !GetMonitorInfoW(hm, &mut mi).as_bool() || mi.dwFlags & MONITORINFOF_PRIMARY != 0 || GetWindowRect(b, &mut r).is_err() {
-                return true;
-            }
-            if r.left != mi.rcMonitor.left || r.top != mi.rcMonitor.top || r.right != mi.rcMonitor.right {
-                return true;
-            }
-        }
-    }
-    false
+    s().extras.len() != quer
 }
 /// uma barra em cada monitor (como no Mac)
 pub fn displays() {

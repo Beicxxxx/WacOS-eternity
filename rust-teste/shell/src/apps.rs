@@ -708,6 +708,16 @@ pub fn refresh() -> bool {
         }
     };
     for a in list().iter_mut() {
+        // PR #498 (shawn89890916): o app reabriu, ou mostrou a janela principal depois de uma auxiliar: a janela nova
+        // pode anunciar outro ícone mesmo com o mesmo id e o mesmo número de janelas: o ícone automático é relido
+        if !a.icon.is_empty() && !a.mac {
+            if let Some(novas) = found.get(&a.id) {
+                if novas.iter().any(|w| !a.wins.iter().any(|v| v.hwnd == w.hwnd)) {
+                    a.icon.clear();
+                    chrome_mudou = true;
+                }
+            }
+        }
         a.wins = found.get(&a.id).cloned().unwrap_or_default();
         if !a.wins.is_empty() {
             a.launched_at = 0;
@@ -772,6 +782,7 @@ pub fn refresh() -> bool {
         }
         log!("dock: aberto {} ({})", x.name, x.id);
         list().push(x);
+        chrome_mudou = true; // PR #498: um id que saiu do Dock ainda pode ter um bitmap em cache
     }
     // sem seção de recentes: o app que não está fixo sai do Dock assim que fecha (só fica enquanto abre)
     recent().clear();
@@ -1240,10 +1251,64 @@ pub fn ensure_icon(a: &mut App, px: i32) {
     if a.finder {
         return;
     }
+    // PR #498 (shawn89890916): alguns apps publicam na janela o recurso exato que representa o grupo na barra de tarefas
+    for w in &a.wins {
+        let res = window_property(w.hwnd, &PKEY_AppUserModel_RelaunchIconResource);
+        if let Some(mut i) = icone_do_recurso(&res, px) {
+            ui::trim_to_square(&mut i);
+            (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
+            return;
+        }
+    }
     let img = ui::shell_image(&a.launch, px, true).or_else(|| ui::shell_image(&a.launch, px, false)).or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true) });
     if let Some(mut i) = img {
         ui::trim_to_square(&mut i);
         (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
+    }
+}
+/// PR #498: "caminho,índice" (RelaunchIconResource) -> pixels BGRA pré-multiplicados. Caminho de rede fica de fora
+/// (ler um ícone de um compartilhamento lento travaria o Dock)
+fn icone_do_recurso(res: &str, px: i32) -> Option<ui::Img> {
+    let res = res.trim();
+    if res.is_empty() {
+        return None;
+    }
+    let (caminho, indice) = match res.rsplit_once(',') {
+        Some((c, i)) if i.trim().parse::<i32>().is_ok() => (c.trim().trim_matches('"'), i.trim().parse::<i32>().unwrap_or(0)),
+        _ => (res.trim_matches('"'), 0),
+    };
+    unsafe {
+        let mut exp = vec![0u16; 1024];
+        let n = comum::windows::Win32::System::Environment::ExpandEnvironmentStringsW(pc(&wz(caminho)), Some(&mut exp)) as usize;
+        if n == 0 || n > exp.len() {
+            return None;
+        }
+        let p = String::from_utf16_lossy(&exp[..n - 1]);
+        let b = p.as_bytes();
+        if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+            return None;
+        }
+        let raiz = format!("{}:\\", b[0] as char);
+        if comum::windows::Win32::Storage::FileSystem::GetDriveTypeW(pc(&wz(&raiz))) == 4 {
+            return None; // DRIVE_REMOTE
+        }
+        let mut ic = HICON::default();
+        if SHDefExtractIconW(pc(&wz(&p)), indice, 0, Some(&mut ic), None, (px as u32) & 0xFFFF).is_err() || ic.is_invalid() {
+            return None;
+        }
+        let r = (|| -> Option<ui::Img> {
+            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let bmp = wic.CreateBitmapFromHICON(ic).ok()?;
+            let cv = wic.CreateFormatConverter().ok()?;
+            cv.Initialize(&bmp, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+            let (mut w, mut h) = (0u32, 0u32);
+            cv.GetSize(&mut w, &mut h).ok()?;
+            let mut v = vec![0u8; (w * h * 4) as usize];
+            cv.CopyPixels(std::ptr::null(), w * 4, &mut v).ok()?;
+            Some(ui::Img { w, h, px: v })
+        })();
+        let _ = DestroyIcon(ic);
+        r
     }
 }
 // ---- abrir
@@ -1912,6 +1977,29 @@ pub fn pin_path(path: &str, at: i32) -> bool {
     let pinned_end = list().iter().rposition(|a| a.finder || a.pinned).map(|i| i + 1).unwrap_or(0) as i32;
     let pos = if at < 1 || at > pinned_end { pinned_end } else { at };
     list().insert(pos as usize, x);
+    save();
+    true
+}
+/// issue #556: um app do Launchpad (item de shell:AppsFolder) fica fixo no Dock sem precisar abrir. Programa com .exe
+/// vai pelo pin_path; app da Loja/AUMID entra pelo id "aumid:" (o mesmo de um atalho com AUMID solto no Dock)
+pub fn pin_apps_folder(parsing: &str, name: &str) -> bool {
+    if parsing.to_lowercase().ends_with(".exe") && std::path::Path::new(parsing).exists() {
+        return pin_path(parsing, -1);
+    }
+    if parsing.is_empty() {
+        return false;
+    }
+    let id = format!("aumid:{}", lower(parsing));
+    if let Some(a) = list().iter().find(|a| !a.finder && a.id == id) {
+        if !a.pinned {
+            let i = a.id.clone();
+            set_pinned(&i, true);
+        }
+        return true;
+    }
+    let x = App { id, launch: format!("shell:AppsFolder\\{parsing}"), name: name.to_string(), pinned: true, ..Default::default() };
+    let pinned_end = list().iter().rposition(|a| a.finder || a.pinned).map(|i| i + 1).unwrap_or(0);
+    list().insert(pinned_end, x);
     save();
     true
 }

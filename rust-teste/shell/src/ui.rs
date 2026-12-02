@@ -1273,8 +1273,65 @@ unsafe fn imagem_do_item(f: &IShellItemImageFactory, px: i32, icon_only: bool) -
     }
     Some(Img { w, h, px: v })
 }
+/// issue #499: app da Loja com fundo "transparent" (WhatsApp): o Windows entrega o ícone "com placa", o logo pequeno num
+/// quadrado da cor de destaque (vermelho no PC de quem relatou). A barra de tarefas usa o logo sem placa do pacote
+/// (<logo>.targetsize-N_altform-unplated.png): o mesmo aqui, o menor que cubra px (ou o maior que houver)
+fn logo_sem_placa(aumid: &str, px: i32) -> Option<Img> {
+    use comum::windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
+    let (familia, app_id) = aumid.split_once('!')?;
+    let dir = unsafe {
+        let fam = wz(familia);
+        let (mut n, mut buf) = (0u32, 0u32);
+        let _ = GetPackagesByPackageFamily(pc(&fam), &mut n, None, &mut buf, PWSTR::null());
+        if n == 0 || buf == 0 {
+            return None;
+        }
+        let mut nomes = vec![PWSTR::null(); n as usize];
+        let mut b = vec![0u16; buf as usize];
+        if GetPackagesByPackageFamily(pc(&fam), &mut n, Some(nomes.as_mut_ptr()), &mut buf, PWSTR(b.as_mut_ptr())).is_err() || n == 0 {
+            return None;
+        }
+        let mut len = 0u32;
+        let _ = GetPackagePathByFullName(PCWSTR(nomes[0].0), &mut len, PWSTR::null());
+        if len == 0 {
+            return None;
+        }
+        let mut p = vec![0u16; len as usize];
+        if GetPackagePathByFullName(PCWSTR(nomes[0].0), &mut len, PWSTR(p.as_mut_ptr())).is_err() {
+            return None;
+        }
+        from_w(&p)
+    };
+    let man = std::fs::read_to_string(format!("{dir}\\AppxManifest.xml")).ok()?;
+    // o Square44x44Logo da <Application Id="..."> deste app (ou o primeiro do manifesto)
+    let bloco = man.find(&format!("Id=\"{app_id}\"")).map(|i| &man[i..]).unwrap_or(&man);
+    let k = bloco.find("Square44x44Logo=\"")? + "Square44x44Logo=\"".len();
+    let logo = &bloco[k..k + bloco[k..].find('"')?];
+    let (pasta, nome) = match logo.rfind(['\\', '/']) {
+        Some(i) => (format!("{dir}\\{}", &logo[..i].replace('/', "\\")), &logo[i + 1..]),
+        None => (dir.clone(), logo),
+    };
+    let base = nome.strip_suffix(".png").unwrap_or(nome).to_lowercase();
+    let mut opcoes: Vec<(i32, String)> = Vec::new();
+    for e in std::fs::read_dir(&pasta).ok()?.flatten() {
+        let f = e.file_name().to_string_lossy().to_lowercase();
+        let Some(resto) = f.strip_prefix(&format!("{base}.targetsize-")) else { continue };
+        let Some(n) = resto.strip_suffix("_altform-unplated.png") else { continue };
+        if let Ok(n) = n.parse::<i32>() {
+            opcoes.push((n, e.path().to_string_lossy().to_string()));
+        }
+    }
+    opcoes.sort();
+    let escolha = opcoes.iter().find(|o| o.0 >= px).or(opcoes.last())?;
+    load_png(&escolha.1)
+}
 /// pixels BGRA pré-multiplicados de um item do shell (exe, atalho, pasta, shell:AppsFolder\...)
 pub fn shell_image(name: &str, px: i32, icon_only: bool) -> Option<Img> {
+    if let Some(aumid) = name.strip_prefix("shell:AppsFolder\\").filter(|a| a.contains('!') && !a.contains('\\')) {
+        if let Some(i) = logo_sem_placa(aumid, px) {
+            return Some(i);
+        }
+    }
     unsafe {
         let wn = wz(name);
         let f: IShellItemImageFactory = SHCreateItemFromParsingName(pc(&wn), None).ok()?;

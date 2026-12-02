@@ -37,7 +37,7 @@ pub fn teste_falar(motor: &str) -> i32 {
     let gen = FALA_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let voz = shell::setting(&format!("ilha_ia_voz_{motor}"), "");
     let t0 = agora();
-    let ok = fala_nuvem("Olá! Este é um teste da voz do WacOS.", motor, &voz, gen);
+    let ok = fala_nuvem("Olá, Alex! Este é um teste da voz do WacOS.", motor, &voz, gen);
     // espera tocar até o fim
     while agora() < FALA_FIM.load(Ordering::SeqCst) && agora() - t0 < 20000 {
         std::thread::sleep(std::time::Duration::from_millis(100));

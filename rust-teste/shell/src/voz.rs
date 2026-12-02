@@ -48,6 +48,12 @@ static GEN: AtomicI32 = AtomicI32::new(0);
 static ATIVA: AtomicBool = AtomicBool::new(false);
 static PAL_GEN: AtomicI32 = AtomicI32::new(0); // a escuta da palavra de ativação (`palavra`): cada uma tem um número
 static PAL_ATIVA: AtomicBool = AtomicBool::new(false); // a sessão contínua dela ainda segura o microfone
+/// a thread da escuta do nome existe (abrindo, ouvindo ou esperando para tentar de novo); a Ilha confere de vez em quando
+/// e liga de novo se ela morreu sem ninguém pedir (issue #561, 02/12/2026: o nome só funcionava na 1ª vez)
+static PAL_VIVA: AtomicI32 = AtomicI32::new(0);
+pub fn palavra_viva() -> bool {
+    PAL_VIVA.load(Ordering::SeqCst) == PAL_GEN.load(Ordering::SeqCst)
+}
 /// a palavra pedida (a Ilha): o ditado da Siri/Spotlight pausa a escuta e, ao terminar, liga de novo com isto
 static PAL_PEDIDO: Mutex<Option<(isize, u32, String)>> = Mutex::new(None);
 fn retoma_palavra() {
@@ -1463,6 +1469,7 @@ pub fn palavra(to: HWND, msg: u32, nome: &str) {
         return;
     }
     let nome = nome.to_string();
+    PAL_VIVA.store(gen, Ordering::SeqCst);
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -1474,6 +1481,7 @@ pub fn palavra(to: HWND, msg: u32, nome: &str) {
             std::thread::sleep(std::time::Duration::from_millis(50)); // a sessão anterior ainda fechando
         }
         if gen != PAL_GEN.load(Ordering::SeqCst) || ATIVA.load(Ordering::SeqCst) {
+            let _ = PAL_VIVA.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst);
             return; // parada de novo, ou o ditado está com o microfone
         }
         PAL_ATIVA.store(true, Ordering::SeqCst);
@@ -1495,7 +1503,9 @@ pub fn palavra(to: HWND, msg: u32, nome: &str) {
             }
             if gen == PAL_GEN.load(Ordering::SeqCst) && !ATIVA.load(Ordering::SeqCst) {
                 palavra(HWND(to as *mut _), msg, &nome);
+                return;
             }
         }
+        let _ = PAL_VIVA.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst);
     });
 }

@@ -268,6 +268,18 @@ pub fn select_range(mut a_: i32, mut b: i32) {
         }
     }
 }
+/// Shift+clique (PR #481, Jop3r): estende do ponto de partida; se ele não está selecionado, parte do foco ou, senão,
+/// do primeiro selecionado (sem nada selecionado, só o item clicado)
+pub fn extend_click_selection(item: i32) {
+    let n = s().items.len() as i32;
+    let sel = |i: i32| i >= 0 && i < n && s().items[i as usize].sel;
+    if !sel(s().anchor) {
+        s().anchor = if sel(s().focus) { s().focus } else { s().items.iter().position(|e| e.sel).map(|k| k as i32).unwrap_or(item) };
+    }
+    select_range(s().anchor, item);
+    s().focus = item;
+    crate::escolher::picker_selection_changed();
+}
 pub fn selected_paths() -> Vec<String> {
     s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect()
 }

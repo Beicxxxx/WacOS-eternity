@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
+use comum::windows::Win32::Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
 use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::System::Threading::*;
@@ -26,6 +27,37 @@ pub struct TrayIcon {
     pub icon: HICON,
     pub tip: String,
     pub hidden: bool,
+    /// issue #502: quantas vezes o escondido trocou desde trocas_desde (piscar)
+    pub trocas: u8,
+    pub trocas_desde: u32,
+}
+/// ícone todo transparente (o "apagado" de quem pisca o ícone da bandeja)
+fn icone_vazio(h: HICON) -> bool {
+    unsafe {
+        let mut ii = ICONINFO::default();
+        if GetIconInfo(h, &mut ii).is_err() {
+            return false;
+        }
+        let mut vazio = false;
+        if !ii.hbmColor.0.is_null() {
+            let mut bm = BITMAP::default();
+            GetObjectW(ii.hbmColor, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void));
+            let (w, hh) = (bm.bmWidth, bm.bmHeight.abs());
+            if bm.bmBitsPixel == 32 && w > 0 && hh > 0 && w <= 256 && hh <= 256 {
+                let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+                let mut v = vec![0u8; (w * hh * 4) as usize];
+                let dc = GetDC(None);
+                let ok = GetDIBits(dc, ii.hbmColor, 0, hh as u32, Some(v.as_mut_ptr() as *mut c_void), &bi as *const _ as *mut _, DIB_RGB_COLORS) > 0;
+                ReleaseDC(None, dc);
+                vazio = ok && v.chunks_exact(4).all(|p| p[3] == 0 && p[0] == 0 && p[1] == 0 && p[2] == 0);
+            }
+            let _ = DeleteObject(ii.hbmColor);
+        }
+        if !ii.hbmMask.0.is_null() {
+            let _ = DeleteObject(ii.hbmMask);
+        }
+        vazio
+    }
 }
 
 #[repr(C, packed(4))]
@@ -83,7 +115,12 @@ fn explorer_tray() -> HWND {
 }
 fn find(n: &NotifyIconData32) -> Option<usize> {
     let (flags, guid, hwnd, uid) = (n.flags, n.guid, n.hwnd, n.uid);
-    s().icons.iter().position(|c| (flags & NIF_GUID.0 != 0 && guid != GUID::zeroed() && c.guid == guid) || (c.hwnd.0 as usize == hwnd as usize && c.uid == uid))
+    // PR #461 (Enesuygurs): com NIF_GUID o Windows identifica o ícone só pelo GUID. Dois ícones de GUIDs diferentes na
+    // mesma janela e com o mesmo uid (quase sempre 0) se confundiam e um apagava o outro
+    if flags & NIF_GUID.0 != 0 && guid != GUID::zeroed() {
+        return s().icons.iter().position(|c| c.guid == guid);
+    }
+    s().icons.iter().position(|c| c.hwnd.0 as usize == hwnd as usize && c.uid == uid)
 }
 pub fn is_privacy(t: &TrayIcon) -> bool {
     t.guid.data1 == 0x7820AE82
@@ -112,11 +149,21 @@ fn apply(c: &mut TrayIcon, n: &NotifyIconData32) {
             c.callback = n.callback;
         }
         if fl & NIF_ICON.0 != 0 {
-            if !c.icon.0.is_null() {
-                let _ = DestroyIcon(c.icon);
-            }
+            // issue #502: o WeChat e o DingTalk "piscam" o ícone com mensagem nova trocando entre o ícone e um vazio
+            // (nulo ou todo transparente) a cada meio segundo; na barra do Mac o ícone sumia e voltava e os outros
+            // andavam junto. O vazio não substitui o ícone que já está lá (no Mac o ícone fica parado)
             let hi = n.icon;
-            c.icon = if hi != 0 { CopyIcon(HICON(hi as usize as *mut c_void)).unwrap_or_default() } else { HICON::default() };
+            let novo = if hi != 0 { CopyIcon(HICON(hi as usize as *mut c_void)).unwrap_or_default() } else { HICON::default() };
+            if !c.icon.0.is_null() && (novo.0.is_null() || icone_vazio(novo)) {
+                if !novo.0.is_null() {
+                    let _ = DestroyIcon(novo);
+                }
+            } else {
+                if !c.icon.0.is_null() {
+                    let _ = DestroyIcon(c.icon);
+                }
+                c.icon = novo;
+            }
         }
         if fl & NIF_TIP.0 != 0 {
             let tip = n.tip;
@@ -124,7 +171,17 @@ fn apply(c: &mut TrayIcon, n: &NotifyIconData32) {
         }
         let (st, sm) = (n.state, n.state_mask);
         if fl & NIF_STATE.0 != 0 && sm & NIS_HIDDEN.0 != 0 {
-            c.hidden = st & NIS_HIDDEN.0 != 0;
+            let esconde = st & NIS_HIDDEN.0 != 0;
+            // o mesmo pisca pelo estado escondido: mostra/esconde 3 vezes em 4 s = piscando, fica à mostra
+            if esconde != c.hidden {
+                let agora = GetTickCount();
+                if agora.wrapping_sub(c.trocas_desde) > 4000 {
+                    c.trocas_desde = agora;
+                    c.trocas = 0;
+                }
+                c.trocas = c.trocas.saturating_add(1);
+            }
+            c.hidden = esconde && !(c.trocas >= 3 && GetTickCount().wrapping_sub(c.trocas_desde) <= 4000);
         }
         if fl & NIF_GUID.0 != 0 {
             c.guid = n.guid;
@@ -133,14 +190,23 @@ fn apply(c: &mut TrayIcon, n: &NotifyIconData32) {
 }
 fn on_notify(msg: u32, n: &NotifyIconData32) -> bool {
     let i = find(n);
-    match NOTIFY_ICON_MESSAGE(msg) {
-        NIM_ADD => {
+    let m = NOTIFY_ICON_MESSAGE(msg);
+    // PR #461 (Enesuygurs): MODIFY de um ícone que não temos entra como ADD. Antes voltava FALSE, mas a barra do Windows
+    // (escondida) conhece o ícone e responde TRUE, então o app nunca mandava o ADD de novo e o ícone não aparecia: os
+    // que já estavam na barra do Windows antes do Shell e não respondem ao TaskbarCreated
+    let modify_novo = m == NIM_MODIFY && i.is_none() && n.flags & NIF_ICON.0 != 0 && n.icon != 0 && unsafe { IsWindow(HWND(n.hwnd as usize as *mut c_void)).as_bool() };
+    match m {
+        NIM_ADD | NIM_MODIFY if m == NIM_ADD || modify_novo => {
             if let Some(i) = i {
-                apply(&mut s().icons[i], n);
+                // o mesmo GUID de novo (o app reabriu): fica com a janela e o uid novos, senão o clique ia à janela morta
+                let c = &mut s().icons[i];
+                c.hwnd = HWND(n.hwnd as usize as *mut c_void);
+                c.uid = n.uid;
+                apply(c, n);
             } else {
                 let mut c = TrayIcon { hwnd: HWND(n.hwnd as usize as *mut c_void), uid: n.uid, ..Default::default() };
                 apply(&mut c, n);
-                log!("bandeja: + {} uid {} guid {:08X} tip \"{}\"", shell::class_name(c.hwnd), c.uid, c.guid.data1, c.tip);
+                log!("bandeja: + {} uid {} guid {:08X} tip \"{}\"{}", shell::class_name(c.hwnd), c.uid, c.guid.data1, c.tip, if modify_novo { " (pelo MODIFY)" } else { "" });
                 s().icons.push(c);
             }
         }
@@ -343,6 +409,29 @@ pub fn keepalive() {
         }
         if !s().tray.0.is_null() && FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default() != s().tray {
             let _ = SetWindowPos(s().tray, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        // PR #461 (Enesuygurs): ícones de janelas que morreram sem NIM_DELETE (app fechado à força, ou o DELETE foi à
+        // barra do Windows) ficavam na lista como fantasmas até alguém clicar neles. A cada 2 s
+        static LIMPEZA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let agora = GetTickCount();
+        if !s().tray.0.is_null() && agora.wrapping_sub(LIMPEZA.load(Ordering::Relaxed)) > 2000 {
+            LIMPEZA.store(agora, Ordering::Relaxed);
+            let antes = s().icons.len();
+            s().icons.retain(|c| {
+                let viva = IsWindow(c.hwnd).as_bool();
+                if !viva && !c.icon.0.is_null() {
+                    let _ = DestroyIcon(c.icon);
+                }
+                viva
+            });
+            let tirados = antes - s().icons.len();
+            if tirados > 0 {
+                log!("bandeja: {tirados} ícone(s) de janela fechada removido(s)");
+                if let Some(f) = &s().changed {
+                    f();
+                }
+                crate::ilha::privacidade_mudou();
+            }
         }
     }
 }

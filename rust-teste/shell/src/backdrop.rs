@@ -186,6 +186,8 @@ struct Entry {
     content_h: i32,
     /// vidro real: a superfície desenhada com o fundo capturado (rg::use_)
     real: bool,
+    /// issue #538: queria o vidro real, mas está noutro monitor (a montagem é só do principal): fica o fosco até voltar
+    real_fora: bool,
     surf: Option<CompositionDrawingSurface>,
     surf_brush: Option<CompositionSurfaceBrush>,
     surf_w: i32,
@@ -492,7 +494,14 @@ static SEM_TRANSP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 pub fn sem_transparencia() -> bool {
     use comum::windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut ps = SYSTEM_POWER_STATUS::default();
-    sem_transparencia_windows() || unsafe { GetSystemPowerStatus(&mut ps).is_ok() && ps.SystemStatusFlag == 1 }
+    sem_transparencia_windows() || (unsafe { GetSystemPowerStatus(&mut ps).is_ok() && ps.SystemStatusFlag == 1 } && !manter_vidro_economia())
+}
+/// issue #541: "Manter o vidro na Economia de Energia" (vidro_economia=1). O desfoque do Windows some na Economia de
+/// Energia, mas o vidro real do Liquid Glass é desenhado pelo WacOS: ele continua (gasta um pouco mais de bateria).
+/// Sem o Liquid Glass com o vidro real não há o que manter e fica o cinza sólido do issue #335.
+pub fn manter_vidro_economia() -> bool {
+    let set = |k: &str, d: &str| shell::setting(k, d);
+    set("vidro_economia", "0") == "1" && set("liquid_glass", "0") == "1" && set("vidro_real", "1") == "1" && set("reduzir_transparencia", "0") != "1" && !rg::sem_captura()
 }
 pub fn sem_transparencia_windows() -> bool {
     use comum::windows::Win32::System::Registry::*;
@@ -551,8 +560,8 @@ pub fn reload() {
             }
         }
     }
-    if crate::leve::ativo() {
-        s.real = false; // modo leve: sem o vidro real
+    if crate::leve::ativo() && !(manter_vidro_economia() && shell::setting("modo_leve", "auto") != "1") {
+        s.real = false; // modo leve: sem o vidro real (com o vidro mantido na economia, só o modo leve forçado tira)
     }
     {
         // issue #31: diz quem segurou o vidro real
@@ -676,6 +685,7 @@ pub fn attach(h: HWND) -> bool {
             content_w: 0,
             content_h: 0,
             real: false,
+            real_fora: false,
             surf: None,
             surf_brush: None,
             surf_w: 0,

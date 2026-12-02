@@ -19,6 +19,7 @@ pub mod barramac;
 pub mod cfmt;
 pub mod cjk;
 pub mod ctxmenu;
+pub mod modernos; // comandos do menu moderno do Windows 11 (issue #559)
 pub mod gpu;
 pub mod idioma;
 pub mod leopard;

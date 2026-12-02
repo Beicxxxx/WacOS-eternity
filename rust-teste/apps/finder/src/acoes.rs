@@ -187,8 +187,91 @@ fn compress_items(paths: &[String]) {
         }
     });
 }
-pub fn on_zip_done(ok: bool, z: String) {
-    if !ok {
+/// roda um programa escondido e devolve o código de saída (1 se nem abriu)
+fn run_hidden(cmd: &str) -> u32 {
+    unsafe {
+        let mut cw = wz(cmd);
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESHOWWINDOW, wShowWindow: SW_HIDE.0 as u16, ..Default::default() };
+        let mut pi = PROCESS_INFORMATION::default();
+        let mut code = 1u32;
+        if CreateProcessW(PCWSTR::null(), PWSTR(cw.as_mut_ptr()), None, None, false, CREATE_NO_WINDOW, None, PCWSTR::null(), &si, &mut pi).is_ok() {
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            let _ = GetExitCodeProcess(pi.hProcess, &mut code);
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+        }
+        code
+    }
+}
+pub fn is_zip(p: &str) -> bool {
+    ext_lower(p) == ".zip" && !is_dir(p)
+}
+/// Expandir (issue #491), como o Utilitário de Compactação do Mac: "x.zip" vira a pasta "x" ao lado (ou, se o zip
+/// tem um item só no topo, esse item); nome em uso ganha " 2". Feito pelo tar.exe do Windows numa pasta temporária
+/// ao lado (nada pela metade fica com o nome final) e sem as janelas de progresso que travavam (WinRAR, Explorador).
+fn expand_items(paths: &[String]) {
+    let zips: Vec<String> = paths.iter().filter(|p| is_zip(p)).cloned().collect();
+    if zips.is_empty() {
+        return;
+    }
+    flash(&tr("Expandindo…"));
+    let h = s().hwnd.0 as isize;
+    let sys = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()) + "\\System32";
+    std::thread::spawn(move || unsafe {
+        let mut ultimo = String::new();
+        let mut ok = true;
+        for z in &zips {
+            let folder = parent(z);
+            let (stem, _) = stem_of(&file_name(z));
+            let tmp = join(&folder, &format!(".{stem}.expandindo-{}", GetCurrentProcessId()));
+            let _ = std::fs::remove_dir_all(&tmp);
+            if std::fs::create_dir(&tmp).is_err() {
+                ok = false;
+                continue;
+            }
+            let code = run_hidden(&format!("\"{sys}\\tar.exe\" -x -f \"{z}\" -C \"{tmp}\""));
+            let itens: Vec<std::fs::DirEntry> = std::fs::read_dir(&tmp).map(|r| r.flatten().collect()).unwrap_or_default();
+            if code != 0 || itens.is_empty() {
+                let _ = std::fs::remove_dir_all(&tmp);
+                ok = false;
+                continue;
+            }
+            let destino = if itens.len() == 1 {
+                // um item só no topo: ele mesmo vai para o lado do zip
+                let nome = itens[0].file_name().to_string_lossy().to_string();
+                let (st, ex) = if itens[0].path().is_dir() { (nome.clone(), String::new()) } else { stem_of(&nome) };
+                let d = join(&folder, &free_name(&folder, &st, &ex));
+                let r = std::fs::rename(itens[0].path(), &d);
+                let _ = std::fs::remove_dir_all(&tmp);
+                r.map(|_| d)
+            } else {
+                let d = join(&folder, &free_name(&folder, &stem, ""));
+                std::fs::rename(&tmp, &d).map(|_| d)
+            };
+            match destino {
+                Ok(d) => ultimo = d,
+                Err(_) => {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    ok = false;
+                }
+            }
+        }
+        let code = 2 | (ok && !ultimo.is_empty()) as usize;
+        let z = Box::into_raw(Box::new(ultimo));
+        if PostMessageW(HWND(h as *mut c_void), WM_APP_ZIPDONE, WPARAM(code), LPARAM(z as isize)).is_err() {
+            drop(Box::from_raw(z));
+        }
+    });
+}
+/// fim do Comprimir (code 0/1) ou do Expandir (2/3): seleciona o resultado
+pub fn on_zip_done(code: usize, z: String) {
+    let ok = code & 1 != 0;
+    if code & 2 != 0 && !ok {
+        flash(&tr("Não foi possível expandir"));
+        if z.is_empty() {
+            return;
+        }
+    } else if !ok {
         flash(&tr("Não foi possível comprimir"));
         return;
     }
@@ -301,6 +384,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
     const M_HIDDEN: i32 = 21;
     const M_WALLPAPER: i32 = 22;
     const M_DOCK: i32 = 23; // Adicionar ao Dock (pastas, issue #469)
+    const M_UNZIP: i32 = 24; // Expandir um .zip (issue #491)
     const M_NEWFILE0: i32 = 300; // Novo Arquivo › tipos (issue #454)
     const M_ALWAYS0: i32 = 150; // Abrir Com › Sempre Abrir Com › app (issue #478)
     const M_DEFOPEN: i32 = 170; // Abrir Com › Sempre Abrir Com › o padrão do Windows
@@ -398,6 +482,10 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         }
         let zl = if paths.len() == 1 { format!("{}{one}”", tr("Comprimir “")) } else { format!("{}{}{}", tr("Comprimir "), paths.len(), tr(" Itens")) };
         items.push(i_(zl, M_ZIP, 0xF012));
+        if paths.iter().all(|p| is_zip(p)) {
+            let el = if paths.len() == 1 { format!("{}{one}”", tr("Expandir “")) } else { format!("{}{}{}", tr("Expandir "), paths.len(), tr(" Itens")) };
+            items.push(i_(el, M_UNZIP, 0xE8B7));
+        }
         items.push(i_(tr("Duplicar"), M_DUP, 0xF413));
         items.push(i_(tr("Criar Atalho"), M_ALIAS, 0xE71B));
         if paths.len() == 1 {
@@ -551,6 +639,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         M_INFO => get_info(if paths.is_empty() { vec![folder.to_string()] } else { paths.to_vec() }),
         M_RENAME => rename_path(&paths[0]),
         M_ZIP => compress_items(paths),
+        M_UNZIP => expand_items(paths),
         M_DUP => duplicate_items(paths),
         M_ALIAS => make_alias(paths),
         M_QL => crate::quicklook::ql_toggle(),

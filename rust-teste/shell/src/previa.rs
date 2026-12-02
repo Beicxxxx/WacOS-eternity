@@ -46,6 +46,17 @@ fn s() -> &'static mut S {
     G.get().get_or_insert_with(S::default)
 }
 
+/// issue #548: quanto o ponteiro fica parado antes de abrir (ms; antes 600 fixo) e o tamanho das miniaturas
+fn atraso() -> u32 {
+    shell::setting("dock_previa_atraso", "250").parse::<u32>().unwrap_or(250).clamp(0, 2000)
+}
+fn tamanho() -> f32 {
+    match shell::setting("dock_previa_tamanho", "m").as_str() {
+        "p" => 0.6,
+        "g" => 1.0,
+        _ => 0.8,
+    }
+}
 /// ligado nos Ajustes (Mesa e Dock > Prévia das janelas)
 pub fn ligado() -> bool {
     shell::setting("dock_previa", "0") == "1"
@@ -99,7 +110,7 @@ pub fn quer(wins: Vec<(HWND, String)>, anchor: POINT, pos: i32, sc: f32) {
         if st.aberto {
             mostra(); // já aberto: o do vizinho na hora, como no Mac
         } else {
-            SetTimer(st.wnd, T_ABRE, 600, None);
+            SetTimer(st.wnd, T_ABRE, atraso(), None);
         }
     }
 }
@@ -172,7 +183,8 @@ fn mostra() {
         st.thumbs.clear();
         // tamanho de cada janela (a minimizada não tem miniatura: o retângulo da última posição)
         let k = st.sc;
-        let (mut bw, mut bh) = (220.0 * k, 140.0 * k);
+        let f0 = tamanho();
+        let (mut bw, mut bh) = (220.0 * k * f0, 140.0 * k * f0);
         let (pad, gap) = ((12.0 * k).round() as i32, (12.0 * k).round() as i32);
         st.titulo_h = (22.0 * k).round() as i32;
         let n = novas.len() as i32;

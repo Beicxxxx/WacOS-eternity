@@ -784,6 +784,10 @@ pub fn label_doc(i: usize) -> RectF {
     }
 }
 pub fn hit_item(p: Ponto) -> i32 {
+    hit_item_ex(p, false)
+}
+/// range: Shift+clique (PR #481, Jop3r) — na visão de ícones vale a caixa inteira de ícone + nome, sem o vão entre eles
+pub fn hit_item_ex(p: Ponto, range: bool) -> i32 {
     let c = content_rect();
     if !inr(&c, p) {
         return -1;
@@ -845,7 +849,14 @@ pub fn hit_item(p: Ponto) -> i32 {
             if i < 0 || i as usize >= n {
                 return -1;
             }
-            if inr(&inflate(icon_doc(i as usize), 4.0), d) || inr(&label_doc(i as usize), d) {
+            let (icon, label) = (inflate(icon_doc(i as usize), 4.0), label_doc(i as usize));
+            if range {
+                let caixa = rf(icon.left.min(label.left), icon.top, icon.right.max(label.right), label.bottom);
+                if inr(&caixa, d) {
+                    return i;
+                }
+            }
+            if inr(&icon, d) || inr(&label, d) {
                 i
             } else {
                 -1

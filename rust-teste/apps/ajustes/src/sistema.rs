@@ -480,7 +480,27 @@ const SUB_SLEEP: GUID = GUID::from_u128(0x238c9fa8_0aad_41ed_83f4_97be242c8f20);
 const SLEEP_IDLE: GUID = GUID::from_u128(0x29f6c1db_86da_48c5_9fdb_f2b67b1f44da);
 const MODE_SAVER: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
 const MODE_PERF: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
+/// issue #508: a página Bateria lia o plano de energia (serviço de energia do Windows) a cada desenho, três vezes, e
+/// um botão animando desenha 60 vezes por segundo: a página travava. As leituras valem 2 s; gravar limpa
+static ENERGIA_CACHE: Mutex<Vec<(String, i32, u32)>> = Mutex::new(Vec::new());
+fn energia_lida(chave: &str, f: impl FnOnce() -> i32) -> i32 {
+    let agora = unsafe { GetTickCount() };
+    if let Some(v) = ENERGIA_CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == chave && agora.wrapping_sub(x.2) < 2000).map(|x| x.1) {
+        return v;
+    }
+    let v = f();
+    let mut c = ENERGIA_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    c.retain(|x| x.0 != chave);
+    c.push((chave.to_string(), v, agora));
+    v
+}
+fn energia_mudou() {
+    ENERGIA_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 fn read_power(sub: &GUID, set: &GUID) -> i32 {
+    energia_lida(&format!("{sub:?}{set:?}"), || read_power_agora(sub, set))
+}
+fn read_power_agora(sub: &GUID, set: &GUID) -> i32 {
     unsafe {
         let mut scheme: *mut GUID = std::ptr::null_mut();
         if PowerGetActiveScheme(None, &mut scheme).is_err() {
@@ -493,6 +513,7 @@ fn read_power(sub: &GUID, set: &GUID) -> i32 {
     }
 }
 fn write_power(sub: &GUID, set: &GUID, minutes: i32) {
+    energia_mudou();
     unsafe {
         let mut scheme: *mut GUID = std::ptr::null_mut();
         if PowerGetActiveScheme(None, &mut scheme).is_err() {
@@ -513,6 +534,9 @@ fn powrprof(nome: &str) -> Option<unsafe extern "system" fn() -> isize> {
 }
 /// 0 economia, 1 equilibrado, 2 desempenho
 pub fn power_mode() -> i32 {
+    energia_lida("modo", power_mode_agora)
+}
+fn power_mode_agora() -> i32 {
     let Some(f) = powrprof("PowerGetEffectiveOverlayScheme") else { return 1 };
     let get: unsafe extern "system" fn(*mut GUID) -> u32 = unsafe { std::mem::transmute(f) };
     let mut g = GUID::zeroed();
@@ -528,6 +552,7 @@ pub fn power_mode() -> i32 {
     }
 }
 pub fn set_power_mode(m: i32) {
+    energia_mudou();
     if let Some(f) = powrprof("PowerSetActiveOverlayScheme") {
         let set: unsafe extern "system" fn(GUID) -> u32 = unsafe { std::mem::transmute(f) };
         unsafe {
@@ -937,7 +962,21 @@ pub struct Startup {
     pub command: String,
     pub enabled: bool,
 }
+/// issue #508: cada linha de Itens de Início relia a lista inteira do Registro a cada desenho (o botão animando
+/// desenha 60 vezes por segundo): a lista vale 2 s, e ligar/desligar muda a guardada na hora
+static INICIO_CACHE: Mutex<Option<(Vec<Startup>, u32)>> = Mutex::new(None);
 pub fn startup_items() -> Vec<Startup> {
+    let agora = unsafe { GetTickCount() };
+    if let Some((v, at)) = INICIO_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if agora.wrapping_sub(*at) < 2000 {
+            return v.clone();
+        }
+    }
+    let v = startup_items_agora();
+    *INICIO_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.clone(), agora));
+    v
+}
+fn startup_items_agora() -> Vec<Startup> {
     let mut r = Vec::new();
     unsafe {
         let mut k = HKEY::default();
@@ -948,10 +987,18 @@ pub fn startup_items() -> Vec<Startup> {
         let ap = wz(APPROVED);
         for i in 0.. {
             let mut name = [0u16; 256];
-            let mut data = [0u8; 2048];
+            let mut data = vec![0u8; 16384];
             let (mut nn, mut cb, mut ty) = (256u32, data.len() as u32, 0u32);
-            if RegEnumValueW(k, i, PWSTR(name.as_mut_ptr()), &mut nn, None, Some(&mut ty), Some(data.as_mut_ptr()), Some(&mut cb)).is_err() {
+            let e = RegEnumValueW(k, i, PWSTR(name.as_mut_ptr()), &mut nn, None, Some(&mut ty), Some(data.as_mut_ptr()), Some(&mut cb));
+            if e == ERROR_NO_MORE_ITEMS {
                 break;
+            }
+            // valor grande demais ou nome longo: pula só ele (antes a lista parava ali)
+            if e.is_err() || cb as usize > data.len() {
+                if i > 4096 {
+                    break;
+                }
+                continue;
             }
             if ty != REG_SZ.0 && ty != REG_EXPAND_SZ.0 {
                 continue;
@@ -971,6 +1018,11 @@ pub fn startup_items() -> Vec<Startup> {
     r
 }
 pub fn set_startup_enabled(name: &str, on: bool) {
+    if let Some((v, _)) = INICIO_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if let Some(x) = v.iter_mut().find(|x| x.name == name) {
+            x.enabled = on;
+        }
+    }
     let mut st = [0u8; 12];
     st[0] = if on { 2 } else { 3 };
     unsafe {
