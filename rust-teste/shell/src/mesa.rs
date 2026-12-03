@@ -1566,6 +1566,12 @@ fn refresh_live_labels() {
         }
         return;
     }
+    // modo jogo com o jogo na frente: a mesa não aparece e cada cópia da tela espera a placa de vídeo, ocupada com o
+    // jogo. A thread para e as cores ficam como estavam; voltam a ser medidas quando o jogo sai da frente ou fecha.
+    if jogo::vidro_pausado() {
+        LS_RODANDO.store(false, Ordering::SeqCst);
+        return;
+    }
     let (ml, mt) = (p.r.left, p.r.top);
     let mut pedido = Vec::new();
     for it in &st.items {
