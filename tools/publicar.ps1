@@ -35,7 +35,7 @@ Set-Content -Encoding utf8 (Join-Path $root 'bin\versao.txt') @($tag, $sha, (Get
 $binPacote = ''
 $rustZip = $null
 if ($SoRust) {
-    $rt = Join-Path $root '.claude\worktrees\rust-port-teste-23da8b\rust-teste'
+    $rt = Join-Path $root 'rust-teste'
     if (-not (Test-Path (Join-Path $rt 'build-rust.ps1'))) { L 'ERRO: worktree do Rust não encontrado'; exit 1 }
     L "edição única em Rust: compilando ($tag)..."
     # o cargo escreve o progresso na saída de erro: com 'Stop' isso derrubava a publicação no meio
