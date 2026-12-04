@@ -1,4 +1,4 @@
-﻿# Monta o instalador do WacOS para levar a outro PC: dist\WacOS-AAAA-MM-DD.zip
+﻿﻿# Monta o instalador do WacOS para levar a outro PC: dist\WacOS-AAAA-MM-DD.zip
 # Dentro: os programas (sem logs e sem as ferramentas de teste), ícones, sons, as fontes SF instaladas neste
 # PC, o cursor do Mac em uso e o instalar.cmd / desinstalar.cmd. No outro PC: extrair e abrir instalar.cmd.
 # Os ícones, sons, fontes e cursor do Mac são da Apple: o pacote é só para uso pessoal, nos seus PCs.
@@ -126,7 +126,13 @@ if (Test-Path $zip) { Remove-Item $zip }
 # procura em UTF-8 e UTF-16, sem diferenciar maiúsculas; ajustes\ fica de fora (é pessoal, o publicar.ps1 não leva)
 $latin1 = [Text.Encoding]::GetEncoding(28591)  # um byte = um caractere
 $marcas = foreach ($conta in @($env:USERNAME, (Split-Path $env:USERPROFILE -Leaf)) | Select-Object -Unique) {
-    if ($conta) { $latin1.GetString([Text.Encoding]::UTF8.GetBytes($conta)); $latin1.GetString([Text.Encoding]::Unicode.GetBytes($conta)) }
+    # so o caminho da conta, nao o nome solto: o endereco do repositorio (github.com/<conta>/WacOS)
+    # contem o nome da conta e nao e vazamento; o que se barra e o caminho C:\Users\<conta>\ (pdb, panico)
+    if ($conta) {
+        foreach ($alvo in "Users\$conta", "Users/$conta") {
+            $latin1.GetString([Text.Encoding]::UTF8.GetBytes($alvo)); $latin1.GetString([Text.Encoding]::Unicode.GetBytes($alvo))
+        }
+    }
 }
 if (-not $marcas) { throw 'checagem da conta: USERNAME e USERPROFILE vazios' }
 $raizPkg = (Get-Item $pkg).FullName
