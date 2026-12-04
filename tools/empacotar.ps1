@@ -1,4 +1,4 @@
-﻿﻿# Monta o instalador do WacOS para levar a outro PC: dist\WacOS-AAAA-MM-DD.zip
+﻿# Monta o instalador do WacOS para levar a outro PC: dist\WacOS-AAAA-MM-DD.zip
 # Dentro: os programas (sem logs e sem as ferramentas de teste), ícones, sons, as fontes SF instaladas neste
 # PC, o cursor do Mac em uso e o instalar.cmd / desinstalar.cmd. No outro PC: extrair e abrir instalar.cmd.
 # Os ícones, sons, fontes e cursor do Mac são da Apple: o pacote é só para uso pessoal, nos seus PCs.
