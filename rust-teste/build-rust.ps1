@@ -49,7 +49,8 @@ Push-Location $aqui
 try {
     $perfil = @()
     if (-not $Debug) { $perfil += '--release' }
-    & cargo build @perfil --workspace
+    # wacos-ferramentas: os .rs dos 5 utilitarios de teste nao estao no repositorio (o cargo nao resolve os alvos)
+    & cargo build @perfil --workspace --exclude wacos-ferramentas
     if ($LASTEXITCODE) { throw 'cargo build (64 bits) falhou' }
     # as DLLs que entram nos programas dos outros: perfil dll (panic = "unwind", o pânico não derruba o programa)
     $pdll = if ($Debug) { @() } else { @('--profile', 'dll') }
