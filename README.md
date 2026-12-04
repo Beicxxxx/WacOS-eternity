@@ -4,7 +4,7 @@
 
 # WacOS
 
-**macOS on top of Windows 11: menu bar, Dock, Finder, Spotlight, Control Center and Liquid Glass, in native Rust.**
+**An independent, macOS-inspired desktop shell for Windows 11: menu bar, Dock, a Finder-style file manager, a Spotlight-style launcher, Control Center and Liquid Glass, in native Rust.**
 
 [![Stars](https://img.shields.io/github/stars/renzyxx/WacOS?style=flat&logo=github&label=Stars)](https://github.com/renzyxx/WacOS/stargazers)
 [![Forks](https://img.shields.io/github/forks/renzyxx/WacOS?style=flat&logo=github&label=Forks)](https://github.com/renzyxx/WacOS/network/members)
@@ -21,9 +21,11 @@
 </div>
 
 WacOS runs on top of Windows (same kernel, drivers and apps) and replaces what you see and touch: the menu bar,
-the Dock, Finder, Spotlight, Control Center, Notification Center, Mission Control, Launchpad, window title bars and a
-set of built-in apps. Pick the new macOS 27 **Golden Gate** look, the macOS Tahoe look with Liquid Glass, the
-macOS Sequoia look, or the classic **Mac OS X Leopard** (2007) Aqua look.
+the Dock, a Finder-style file manager, a Spotlight-style launcher, Control Center, Notification Center, Mission
+Control, Launchpad, window title bars and a set of built-in apps. It is an independent project: a desktop shell in
+the spirit of macOS, written from scratch. Pick the **Golden Gate** look, the Tahoe-style Liquid Glass look, the
+Sequoia-style look, or the classic 2007 Aqua look. The four themes are inspired by the way those macOS releases
+look; the code and the interface drawn by WacOS are its own.
 
 Everything is native Rust (Win32, Direct2D, DirectComposition). No Electron, no web views. It uses about 750 MB of RAM
 and under 1% CPU on a 3440×1440 desktop.
@@ -37,12 +39,13 @@ https://github.com/user-attachments/assets/02e58b90-9ccb-4b63-852a-8c0ebd2c3375
 
 Four themes, in System Settings > Appearance > Theme. Switching themes never changes your own wallpaper.
 
-### 1. macOS 27 Golden Gate (new)
+### 1. Golden Gate (new)
 
-The newest look, matched to Apple's macOS 27 screenshots: frosted Liquid Glass on windows, menus and the Dock,
-unified toolbars, the macOS 27 icons and the Golden Gate wallpaper.
+The newest look: frosted Liquid Glass on windows, menus and the Dock, unified toolbars, the Golden Gate wallpaper
+and the icon pack that ships with it. It takes its cues from the way the latest macOS releases look, and every
+element is implemented in WacOS's own code.
 
-![WacOS desktop in the macOS 27 Golden Gate theme](docs/screenshots/golden-gate-desktop.png)
+![WacOS desktop in the Golden Gate theme](docs/screenshots/golden-gate-desktop.png)
 
 | | |
 |---|---|
@@ -69,9 +72,9 @@ Real glass over whatever is behind it, live: refraction, chromatic aberration an
 |---|---|
 | ![The app switcher over moving content](docs/screenshots/liquid-glass-alt-tab.gif) **App switcher** (Alt+Tab) | ![Control Center over moving content](docs/screenshots/liquid-glass-control-center.gif) **Control Center** |
 
-### 2. macOS Tahoe (Liquid Glass)
+### 2. Tahoe-style Liquid Glass
 
-The macOS 26 look: clear Liquid Glass with real refraction and chromatic aberration.
+Clear Liquid Glass with real refraction and chromatic aberration, in the style of current macOS releases.
 
 ![WacOS desktop in the Tahoe theme](docs/screenshots/desktop.png)
 
@@ -81,11 +84,11 @@ The macOS 26 look: clear Liquid Glass with real refraction and chromatic aberrat
 | ![Spotlight](docs/screenshots/spotlight.png) **Spotlight** | ![Spotlight Applications mode](docs/screenshots/spotlight-apps.png) **Applications** (Spotlight's Apps mode, with categories) |
 | ![Finder](docs/screenshots/finder.png) **Finder** | ![System Settings](docs/screenshots/system-settings.png) **System Settings** |
 | ![Activity Monitor](docs/screenshots/activity-monitor.png) **Activity Monitor** | ![Force Quit Applications](docs/screenshots/force-quit.png) **Force Quit Applications** (Ctrl+Alt+Esc) |
-| ![macOS alert](docs/screenshots/alert.png) Windows message boxes become **macOS alerts** | ![Dock icon styles](docs/screenshots/dock-icon-styles.png) **Dock icon styles**: Default, Dark, Clear and Tinted |
+| ![Mac-style alert](docs/screenshots/alert.png) Windows message boxes become **Mac-style alerts** | ![Dock icon styles](docs/screenshots/dock-icon-styles.png) **Dock icon styles**: Default, Dark, Clear and Tinted |
 
-### 3. macOS Sequoia
+### 3. Sequoia-style
 
-The same shell with the macOS 15 look (System Settings > Appearance > Theme).
+The same shell with the Sequoia-style look (System Settings > Appearance > Theme).
 
 ![WacOS desktop in the Sequoia theme](docs/screenshots/sequoia-desktop.png)
 
@@ -95,9 +98,9 @@ The same shell with the macOS 15 look (System Settings > Appearance > Theme).
 | ![Launchpad](docs/screenshots/sequoia-launchpad.png) **Launchpad** | ![Spotlight, Sequoia](docs/screenshots/sequoia-spotlight.png) **Spotlight** |
 | ![Finder, Sequoia](docs/screenshots/sequoia-finder.png) **Finder** | ![System Settings, Sequoia](docs/screenshots/sequoia-system-settings.png) **System Settings** with the Sequoia wallpapers |
 
-### 4. Mac OS X Leopard (new)
+### 4. Classic 2007 Aqua (Leopard-style, new)
 
-The 2007 Aqua look, drawn from scratch (nothing reused from the modern themes): the glossy 3D Dock shelf with
+The classic 2007 Aqua look, drawn from scratch in WacOS's own code (nothing reused from the modern themes): the glossy 3D Dock shelf with
 reflections, the translucent menu bar, gel buttons, brushed-metal windows, Cover Flow in Finder, System Preferences
 laid out like 10.5, Quick Look as a dark HUD, Dashboard, Spaces, Time Machine and the Leopard cursor (your previous cursor comes back when you switch
 themes).
@@ -107,11 +110,11 @@ themes).
 | | |
 |---|---|
 | ![Finder with Cover Flow, Leopard](docs/screenshots/leopard-finder.png) **Finder** with Cover Flow | ![System Preferences, Leopard](docs/screenshots/leopard-system-preferences.png) **System Preferences** |
-| ![Quick Look, Leopard](docs/screenshots/leopard-quick-look.png) **Quick Look** HUD | ![About This Mac, Leopard](docs/screenshots/leopard-about.png) **About This Mac** with your PC's real specs |
+| ![Quick Look, Leopard](docs/screenshots/leopard-quick-look.png) **Quick Look** HUD | ![About This Mac, Leopard](docs/screenshots/leopard-about.png) **About This Mac**-style panel with your PC's real specs |
 
 ## Features
 
-- **Menu bar** with the active app's real menus, the Apple menu, status icons and the system tray. Hidden tray icons
+- **Menu bar** with the active app's real menus, the logo menu at the far left, status icons and the system tray. Hidden tray icons
   open from a list that shows each app's icon and name. New: you can move the menu bar to the **bottom, beside the
   Dock** (System Settings > Control Center).
 - **Dock** with magnification, running indicators, stacks (Downloads), minimized windows and the Trash. Put it on
@@ -131,18 +134,18 @@ themes).
 - **Mac buttons in Chrome, Discord and other Electron apps** (new, **experimental**, off by default): the traffic
   lights go into the app's own title bar, in place of the Windows buttons. Turn it on in System Settings > Desktop &
   Dock > "Mac buttons in apps with their own title bar". Feedback is welcome in the issues.
-- **macOS alerts** in place of Windows message boxes, and the Mac Open/Save panel through Finder.
+- **Mac-style alerts** in place of Windows message boxes, and the Mac-style Open/Save panel through Finder.
 - **Built-in apps**: System Settings, Activity Monitor (with memory pressure), Terminal, Calculator, Notes,
   Reminders, Calendar, TextEdit, Preview, Photos, Music, QuickTime Player, Clock, Weather, Contacts,
   Time Machine, Screenshot and Force Quit.
 - **Siri with AI** (new): ask by typing or by voice, from Spotlight, the menu bar or Win+S. Uses the AI service you
   choose with your own key, a model running on your PC, or an AI app you already have. See [Siri with AI](#siri-with-ai).
-- **Memory management like macOS**: memory pressure, App Nap and purgeable memory.
-- **Themes**: macOS 27 Golden Gate, macOS Tahoe, macOS Sequoia and Mac OS X Leopard.
+- **Memory management**: memory pressure, App Nap and purgeable memory.
+- **Themes**: Golden Gate, Tahoe-style Liquid Glass, Sequoia-style and classic 2007 Aqua (Leopard-style).
 - **Dynamic Island** (optional, System Settings > Control Center): music, timers, notifications and volume in a pill
   or a **notch** at the top of the screen, plus a **clipboard history** with your last 20 copies (text and files),
   kept across restarts and encrypted for your Windows user.
-- **Game Mode** like macOS: when a game comes to the front, WacOS turns off what costs the most (real glass, mouse
+- **Game Mode**: when a game comes to the front, WacOS turns off what costs the most (real glass, mouse
   effects, Hot Corners, file indexing) until the game quits. Game launchers (Riot Client, EA app, Ubisoft Connect,
   Battle.net and others) don't count as games. System Settings > Energy.
 - **Launchpad**: hide any app (right-click > Hide from Launchpad), or all of Windows' system tools at once.
@@ -156,8 +159,8 @@ themes).
 
 ## Siri with AI
 
-New in WacOS: **Siri** that actually answers, powered by the AI you choose. The answer appears in a glass panel at
-the top of the screen, word by word, with the Apple Intelligence glow running around it while it thinks.
+New in WacOS: **Siri**, an assistant that actually answers, powered by the AI you choose. The answer appears in a glass panel at
+the top of the screen, word by word, with a glowing ring running around it while it thinks.
 
 <p align="center"><img src="docs/screenshots/siri-demo.gif" alt="Siri answering a question on WacOS" width="600"></p>
 
@@ -185,16 +188,19 @@ Gemini and Groq have free plans that are enough to get started.
 2. Extract it anywhere and open **`WacOSSetup.exe`**: one app that installs, updates, changes and uninstalls WacOS,
    in the style of the macOS Installer.
 
-The release zip includes these fonts, sounds and cursors (they aren't in the repository, and `WacOSSetup.exe`
-doesn't download them). They belong to their owners and aren't covered by the WacOS license (see [License](#license)):
+The release zip may also include fonts, sounds, cursors and wallpapers that were not written for WacOS (they are
+not in the repository, and `WacOSSetup.exe` doesn't download them). They belong to their owners, they are not
+covered by the WacOS license (see [License](#license)), and they are included for personal, non-commercial use on
+your own machine only. WacOS claims no ownership of them; if you are a rights holder and want one removed, open an
+issue and it will be left out of the next package. Some of them:
 
-- **SF Pro and SF Mono**, Apple's fonts (`fontes` folder; [Apple's license](https://developer.apple.com/fonts/) applies).
-  Installing them is optional.
-- **macOS alert and interface sounds**, Apple's (`sons` folder). They are copied along with WacOS.
-- **macOS Tahoe cursor** by [jimmyxd2 on DeviantArt](https://www.deviantart.com/jimmyxd2/art/1208233550) (`cursor` folder).
+- **SF Pro and SF Mono** (`fontes` folder). These are Apple's fonts, and [Apple's font license](https://developer.apple.com/fonts/)
+  is the only one that applies to them. Installing them is optional; skip the folder if you don't want them.
+- **Alert and interface sounds** (`sons` folder).
+- **Tahoe-style cursor** by [jimmyxd2 on DeviantArt](https://www.deviantart.com/jimmyxd2/art/1208233550) (`cursor` folder).
   Optional, and only offered with the full WacOS.
-- **Mac OS X cursor**, from a pack by RaZcaL inSIDe that credits Apple as the probable original author
-  (`cursor-leopard` folder). It is copied along with WacOS and used by the Leopard theme.
+- **A classic Mac OS X cursor pack** (`cursor-leopard` folder) by RaZcaL inSIDe. It is copied along with WacOS and
+  used by the Leopard-style theme.
 
 If the fonts, alert sounds or Tahoe cursor are missing (for example, in a package you built yourself), the old
 `instalar.cmd` can offer to get them: the fonts from Apple (unpacked with 7-Zip, installed through `winget` if needed), 14 alert
@@ -333,7 +339,7 @@ All the code lives in `rust-teste/` (a Cargo workspace):
   alerts.
 - `comum`: shared code (names, language files in `comum/idioma`, glass, shadows, settings).
 - `instalador`: install, update and uninstall scripts. `tools`: build and packaging tools.
-- `icones`: icon packs (Sequoia, Tahoe) and SF Symbols.
+- `icones`: the icon packs used by the themes (Sequoia, Tahoe).
 - `src/`: the old C++ edition, kept for reference only. Pull requests there are not accepted anymore.
 
 ## Performance
@@ -367,9 +373,10 @@ See [LICENSE](LICENSE) for the full terms.
 
 Want to use something from WacOS in your own project, or port it? Open an issue and ask first.
 
-Apple's icons, fonts, sounds and wallpapers, and the third-party icon and cursor packs bundled in the release package,
-are not covered by the license: they belong to their owners and are included for personal use only. One Windhawk mod
-in `docs/windhawk/bloqueio-sequoia/` is derived from GPL-3.0 code and keeps that license.
+The icons, fonts, sounds, cursors and wallpapers bundled in the release package, and every other third-party asset,
+are not covered by the license: they belong to their owners and are included for personal, non-commercial use only.
+WacOS claims no rights to them, and any rights holder can ask for an asset to be removed. One Windhawk mod in
+`docs/windhawk/bloqueio-sequoia/` is derived from GPL-3.0 code and keeps that license.
 
 **Mac lock screen (experimental, `tools\authux`):** built on [AuthUX](https://github.com/world-windows-federation/AuthUX)
 by the World Windows Federation and its contributors (wiktorwiktor12, Amrsatrio, rounk-ctrl, AM_Erizur, aubymori,
@@ -380,5 +387,9 @@ that includes it. Thank you to everyone who made it possible.
 
 ## Note
 
-Apple, macOS, Finder and related names and icons belong to Apple Inc. This is a personal, non-commercial project
-and is not affiliated with Apple. The bundled icons, fonts and sounds are for personal use only.
+WacOS is not an Apple product and has no affiliation with, endorsement from or sponsorship by Apple Inc. It is not a
+port, a copy or a modified version of macOS: it is an independent, personal, non-commercial shell for Windows that
+takes visual inspiration from the macOS look. Apple, macOS, Mac OS X, Finder, Spotlight, Siri, Liquid Glass and
+Apple Intelligence are trademarks of Apple Inc., used here only to describe which look each theme was inspired by.
+All of them belong to Apple. Third-party icons, fonts, sounds, cursors and wallpapers included in a release package
+remain the property of their owners and are meant for personal use only.

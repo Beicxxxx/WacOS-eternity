@@ -4,7 +4,7 @@
 
 # WacOS
 
-**macOS sobre o Windows 11: barra de menus, Dock, Finder, Spotlight, Central de Controle e Liquid Glass, em Rust nativo.**
+**Um shell de desktop independente, inspirado no macOS, para o Windows 11: barra de menus, Dock, gerenciador de arquivos no estilo do Finder, lançador no estilo do Spotlight, Central de Controle e Liquid Glass, em Rust nativo.**
 
 [![Stars](https://img.shields.io/github/stars/renzyxx/WacOS?style=flat&logo=github&label=Stars)](https://github.com/renzyxx/WacOS/stargazers)
 [![Forks](https://img.shields.io/github/forks/renzyxx/WacOS?style=flat&logo=github&label=Forks)](https://github.com/renzyxx/WacOS/network/members)
@@ -20,7 +20,7 @@
 
 </div>
 
-O WacOS funciona sobre o Windows (com o mesmo kernel, drivers e aplicativos) e substitui os elementos com os quais você interage visualmente: a barra de menus, o Dock, o Finder, o Spotlight, a Central de Controle, a Central de Notificações, o Mission Control, o Launchpad, as barras de título das janelas e um conjunto de aplicativos integrados. Escolha o novo visual do macOS 27 **Golden Gate**, o visual do macOS Tahoe com Liquid Glass, o visual do macOS Sequoia ou o clássico visual Aqua do **Mac OS X Leopard** (2007).
+O WacOS funciona sobre o Windows (com o mesmo kernel, drivers e aplicativos) e substitui os elementos com os quais você interage visualmente: a barra de menus, o Dock, um gerenciador de arquivos no estilo do Finder, um lançador no estilo do Spotlight, a Central de Controle, a Central de Notificações, o Mission Control, o Launchpad, as barras de título das janelas e um conjunto de aplicativos integrados. É um projeto independente: um shell de desktop no espírito do macOS, escrito do zero. Escolha o visual **Golden Gate**, o visual Tahoe com Liquid Glass, o visual Sequoia ou o clássico visual Aqua de 2007. Os quatro temas se inspiram no visual dessas versões do macOS; o código e a interface desenhados pelo WacOS são próprios.
 
 Tudo é desenvolvido em Rust nativo (Win32, Direct2D, DirectComposition). Sem Electron e sem visualizações da Web. Utiliza cerca de 750 MB de RAM e menos de 1% de CPU em uma área de trabalho de 3440×1440.
 
@@ -32,11 +32,11 @@ https://github.com/user-attachments/assets/02e58b90-9ccb-4b63-852a-8c0ebd2c3375
 
 Quatro temas disponíveis em Ajustes do Sistema > Aparência > Tema. A troca de temas nunca altera seu papel de parede.
 
-### 1. macOS 27 Golden Gate (novo)
+### 1. Golden Gate (novo)
 
-O visual mais recente, inspirado nas capturas de tela do macOS 27 da Apple: Liquid Glass fosco nas janelas, menus e no Dock, barras de ferramentas unificadas, ícones do macOS 27 e o papel de parede Golden Gate.
+O visual mais recente: Liquid Glass fosco nas janelas, menus e no Dock, barras de ferramentas unificadas, o papel de parede Golden Gate e o pacote de ícones que acompanha o tema. Ele se inspira no visual das versões mais recentes do macOS, e cada elemento é implementado no código próprio do WacOS.
 
-![Área de trabalho do WacOS no tema macOS 27 Golden Gate](docs/screenshots/golden-gate-desktop.png)
+![Área de trabalho do WacOS no tema Golden Gate](docs/screenshots/golden-gate-desktop.png)
 
 | | |
 |---|---|
@@ -61,9 +61,9 @@ Vidro real sobre o que estiver atrás dele, em tempo real: refração, aberraç�
 |---|---|
 | ![Seletor de aplicativos sobre conteúdo em movimento](docs/screenshots/liquid-glass-alt-tab.gif) **Seletor de aplicativos** (Alt+Tab) | ![Central de Controle sobre conteúdo em movimento](docs/screenshots/liquid-glass-control-center.gif) **Central de Controle** |
 
-### 2. macOS Tahoe (Liquid Glass)
+### 2. Tahoe com Liquid Glass
 
-O visual do macOS 26: Liquid Glass transparente com refração real e aberração cromática.
+Liquid Glass transparente com refração real e aberração cromática, no estilo das versões atuais do macOS.
 
 ![Área de trabalho do WacOS no tema Tahoe](docs/screenshots/desktop.png)
 
@@ -73,11 +73,11 @@ O visual do macOS 26: Liquid Glass transparente com refração real e aberraçã
 | ![Spotlight](docs/screenshots/spotlight.png) **Spotlight** | ![Modo Aplicativos do Spotlight](docs/screenshots/spotlight-apps.png) **Aplicativos** (modo Apps do Spotlight, com categorias) |
 | ![Finder](docs/screenshots/finder.png) **Finder** | ![Ajustes do Sistema](docs/screenshots/system-settings.png) **Ajustes do Sistema** |
 | ![Monitor de Atividade](docs/screenshots/activity-monitor.png) **Monitor de Atividade** | ![Forçar Encerramento de Aplicativos](docs/screenshots/force-quit.png) **Forçar Encerramento de Aplicativos** (Ctrl+Alt+Esc) |
-| ![Alerta do macOS](docs/screenshots/alert.png) As caixas de mensagem do Windows se transformam em **alertas do macOS** | ![Estilos dos ícones do Dock](docs/screenshots/dock-icon-styles.png) **Estilos dos ícones do Dock**: Padrão, Escuro, Transparente e Colorido |
+| ![Alerta no estilo Mac](docs/screenshots/alert.png) As caixas de mensagem do Windows se transformam em **alertas no estilo Mac** | ![Estilos dos ícones do Dock](docs/screenshots/dock-icon-styles.png) **Estilos dos ícones do Dock**: Padrão, Escuro, Transparente e Colorido |
 
-### 3. macOS Sequoia
+### 3. Sequoia
 
-O mesmo shell com o visual do macOS 15 (Ajustes do Sistema > Aparência > Tema).
+O mesmo shell com o visual Sequoia (Ajustes do Sistema > Aparência > Tema).
 
 ![Área de trabalho do WacOS no tema Sequoia](docs/screenshots/sequoia-desktop.png)
 
@@ -87,9 +87,9 @@ O mesmo shell com o visual do macOS 15 (Ajustes do Sistema > Aparência > Tema).
 | ![Launchpad](docs/screenshots/sequoia-launchpad.png) **Launchpad** | ![Spotlight, Sequoia](docs/screenshots/sequoia-spotlight.png) **Spotlight** |
 | ![Finder, Sequoia](docs/screenshots/sequoia-finder.png) **Finder** | ![Ajustes do Sistema, Sequoia](docs/screenshots/sequoia-system-settings.png) **Ajustes do Sistema** com os papéis de parede do Sequoia |
 
-### 4. Mac OS X Leopard (novo)
+### 4. Aqua clássico de 2007 (estilo Leopard, novo)
 
-O visual Aqua de 2007, desenhado do zero (sem reutilizar elementos dos temas modernos): prateleira 3D brilhante do Dock com reflexos, barra de menus translúcida, botões em gel, janelas de metal escovado, Cover Flow no Finder, Preferências do Sistema organizadas como no 10.5, Quick Look como um HUD escuro, Dashboard, Spaces, Time Machine e o cursor do Leopard (seu cursor anterior é restaurado quando você troca de tema).
+O clássico visual Aqua de 2007, desenhado do zero no código próprio do WacOS (sem reutilizar elementos dos temas modernos): prateleira 3D brilhante do Dock com reflexos, barra de menus translúcida, botões em gel, janelas de metal escovado, Cover Flow no Finder, Preferências do Sistema organizadas como no 10.5, Quick Look como um HUD escuro, Dashboard, Spaces, Time Machine e o cursor do Leopard (seu cursor anterior é restaurado quando você troca de tema).
 
 ![Dock, Leopard](docs/screenshots/leopard-dock.png)
 
@@ -100,7 +100,7 @@ O visual Aqua de 2007, desenhado do zero (sem reutilizar elementos dos temas mod
 
 ## Recursos
 
-- **Barra de menus** com os menus reais do aplicativo ativo, menu Apple, ícones de status e bandeja do sistema. Os ícones ocultos da bandeja são exibidos em uma lista que mostra o ícone e o nome de cada aplicativo. Novidade: você pode mover a barra de menus para a **parte inferior, ao lado do Dock** (Ajustes do Sistema > Central de Controle).
+- **Barra de menus** com os menus reais do aplicativo ativo, menu do logotipo, ícones de status e bandeja do sistema. Os ícones ocultos da bandeja são exibidos em uma lista que mostra o ícone e o nome de cada aplicativo. Novidade: você pode mover a barra de menus para a **parte inferior, ao lado do Dock** (Ajustes do Sistema > Central de Controle).
 - **Dock** com ampliação dos ícones, indicadores de aplicativos em execução, pilhas (Downloads), janelas minimizadas e Lixeira. Posicione-o na **parte inferior, à esquerda ou à direita**, oculte-o permanentemente ou apenas quando uma janela encostar nele (**ocultação inteligente**) e personalize o espaçamento, a distância da borda, o arredondamento dos cantos, a cor e a opacidade do vidro, os rótulos, os indicadores e o divisor.
 - **Alterar Ícone…**: clique com o botão direito em um aplicativo no Dock ou no Launchpad para usar seu próprio arquivo PNG/ICO (e restaurar o ícone original).
 - Animação de minimização **Genie**, desenhada pelo compositor, com bordas suaves durante todo o percurso até o Dock.
@@ -108,13 +108,13 @@ O visual Aqua de 2007, desenhado do zero (sem reutilizar elementos dos temas mod
 - **Spotlight** pesquisa aplicativos, arquivos, pastas e conteúdo na Web, realiza cálculos e completa a melhor correspondência enquanto você digita, com os modos Aplicativos, Arquivos, Ações e Área de Transferência. Novidade: também encontra **configurações e ferramentas do Windows** ("gerenciador de dispositivos", "adicionar ou remover programas", serviços, tela, Wi-Fi e cerca de 200 tarefas do Painel de Controle), cada uma com seu próprio ícone.
 - **Barras de título do Mac** (botões de fechar, minimizar e maximizar, cantos arredondados e sombras) nas janelas de outros aplicativos, incluindo aplicativos GTK como o GIMP 3. Chrome, Discord, Spotify e outros aplicativos Chromium/Electron mantêm sua própria barra, mas recebem cantos arredondados e uma borda no estilo Mac que combina com a aparência clara ou escura do próprio aplicativo.
 - **Botões do Mac no Chrome, Discord e outros aplicativos Electron** (novidade, **experimental**, desativado por padrão): os botões coloridos são colocados na própria barra de título do aplicativo, substituindo os botões do Windows. Ative em Ajustes do Sistema > Mesa e Dock > "Botões do Mac em aplicativos com barra de título própria". Comentários são bem-vindos nas issues.
-- **Alertas do macOS** no lugar das caixas de mensagem do Windows e painel Abrir/Salvar do Mac por meio do Finder.
+- **Alertas no estilo Mac** no lugar das caixas de mensagem do Windows e painel Abrir/Salvar do Mac por meio do Finder.
 - **Aplicativos integrados**: Ajustes do Sistema, Monitor de Atividade (com pressão de memória), Terminal, Calculadora, Notas, Lembretes, Calendário, TextEdit, Pré-Visualização, Fotos, Música, QuickTime Player, Relógio, Clima, Contatos, Time Machine, Captura de Tela e Forçar Encerramento.
 - **Siri com IA** (novo): faça perguntas digitando ou por voz, pelo Spotlight, pela barra de menus ou usando Win+S. Utiliza o serviço de IA que você escolher com sua própria chave, um modelo executado no seu PC ou um aplicativo de IA que você já possui. Consulte [Siri com IA](#siri-com-ia).
-- **Gerenciamento de memória como no macOS**: pressão de memória, App Nap e memória recuperável.
-- **Temas**: macOS 27 Golden Gate, macOS Tahoe, macOS Sequoia e Mac OS X Leopard.
+- **Gerenciamento de memória**: pressão de memória, App Nap e memória recuperável.
+- **Temas**: Golden Gate, Tahoe com Liquid Glass, Sequoia e Aqua clássico de 2007 (estilo Leopard).
 - **Dynamic Island** (opcional, Ajustes do Sistema > Central de Controle): música, temporizadores, notificações e volume em uma cápsula ou em um **recorte** na parte superior da tela, além de um **histórico da área de transferência** com suas últimas 20 cópias (textos e arquivos), mantido entre reinicializações e criptografado para seu usuário do Windows.
-- **Modo de Jogo** como no macOS: quando um jogo fica em primeiro plano, o WacOS desativa os recursos que mais consomem recursos (vidro real, efeitos do mouse, Cantos Ativos e indexação de arquivos) até que o jogo seja encerrado. Inicializadores de jogos (Riot Client, EA app, Ubisoft Connect, Battle.net e outros) não são considerados jogos. Ajustes do Sistema > Energia.
+- **Modo de Jogo**: quando um jogo fica em primeiro plano, o WacOS desativa os recursos que mais consomem recursos (vidro real, efeitos do mouse, Cantos Ativos e indexação de arquivos) até que o jogo seja encerrado. Inicializadores de jogos (Riot Client, EA app, Ubisoft Connect, Battle.net e outros) não são considerados jogos. Ajustes do Sistema > Energia.
 - **Launchpad**: oculte qualquer aplicativo (clique com o botão direito > Ocultar do Launchpad) ou todas as ferramentas de sistema do Windows de uma só vez.
 - **Estilos de ícones** (Padrão, Escuro, Transparente e Colorido), cores de destaque e aparência clara e escura.
 - **Personalização da área de trabalho** (tamanho dos ícones, espaçamento da grade, tamanho do texto e widgets), **notificações** (duração dos banners e widgets da Central de Notificações) e **barra de menus** (exibi-la em todos os monitores ou somente no principal).
@@ -123,7 +123,7 @@ O visual Aqua de 2007, desenhado do zero (sem reutilizar elementos dos temas mod
 
 ## Siri com IA
 
-Novidade no WacOS: **Siri** que realmente responde, com tecnologia de IA escolhida por você. A resposta aparece em um painel de vidro na parte superior da tela, palavra por palavra, enquanto o brilho do Apple Intelligence percorre sua borda durante o processamento.
+Novidade no WacOS: **Siri** que realmente responde, com tecnologia de IA escolhida por você. A resposta aparece em um painel de vidro na parte superior da tela, palavra por palavra, enquanto um anel luminoso percorre sua borda durante o processamento.
 
 <p align="center"><img src="docs/screenshots/siri-demo.gif" alt="Siri respondendo a uma pergunta no WacOS" width="600"></p>
 
@@ -144,12 +144,12 @@ Ative em **Ajustes do Sistema > Apple Intelligence e Siri**: escolha um serviço
 1. Baixe o arquivo `WacOS-<date>.zip` na [versão mais recente](https://github.com/renzyxx/WacOS/releases/latest).
 2. Extraia-o em qualquer local e abra **`WacOSSetup.exe`**: um único aplicativo que instala, atualiza, modifica e desinstala o WacOS, no estilo do Instalador do macOS.
 
-O arquivo ZIP da versão inclui estas fontes, sons e cursores (eles não estão no repositório, e o `WacOSSetup.exe` não os baixa). Eles pertencem aos seus respectivos proprietários e não estão cobertos pela licença do WacOS (consulte [Licença](#licença)):
+O arquivo ZIP da versão também pode incluir fontes, sons, cursores e papéis de parede que não foram feitos para o WacOS (eles não estão no repositório, e o `WacOSSetup.exe` não os baixa). Esses arquivos pertencem aos seus respectivos proprietários, não estão cobertos pela licença do WacOS (consulte [Licença](#licença)) e são incluídos apenas para uso pessoal e não comercial na sua própria máquina. O WacOS não reivindica a propriedade deles; se você é titular de direitos e quer que um deles seja removido, abra uma issue e ele ficará fora do próximo pacote. Alguns deles:
 
-- **SF Pro e SF Mono**, fontes da Apple (pasta `fontes`; aplica-se a [licença da Apple](https://developer.apple.com/fonts/)). A instalação é opcional.
-- **Sons de alerta e interface do macOS**, da Apple (pasta `sons`). Eles são copiados junto com o WacOS.
-- **Cursor do macOS Tahoe**, de [jimmyxd2 no DeviantArt](https://www.deviantart.com/jimmyxd2/art/1208233550) (pasta `cursor`). Opcional e oferecido somente com a versão completa do WacOS.
-- **Cursor do Mac OS X**, de um pacote de RaZcaL inSIDe que atribui à Apple a provável autoria original (pasta `cursor-leopard`). Ele é copiado junto com o WacOS e utilizado pelo tema Leopard.
+- **SF Pro e SF Mono** (pasta `fontes`). São fontes da Apple, e a [licença de fontes da Apple](https://developer.apple.com/fonts/) é a única aplicável a elas. A instalação é opcional; ignore a pasta se não as quiser.
+- **Sons de alerta e de interface** (pasta `sons`).
+- **Cursor no estilo do Tahoe**, de [jimmyxd2 no DeviantArt](https://www.deviantart.com/jimmyxd2/art/1208233550) (pasta `cursor`). Opcional e oferecido somente com a versão completa do WacOS.
+- **Um pacote de cursor clássico do Mac OS X** (pasta `cursor-leopard`), de RaZcaL inSIDe. Ele é copiado junto com o WacOS e utilizado pelo tema no estilo Leopard.
 
 Se as fontes, os sons de alerta ou o cursor Tahoe estiverem ausentes (por exemplo, em um pacote compilado por você), o antigo `instalar.cmd` poderá oferecer a opção de obtê-los: as fontes da Apple (extraídas com 7-Zip e instaladas pelo `winget`, se necessário), 14 sons de alerta de [extratone/macOSsystemsounds](https://github.com/extratone/macOSsystemsounds) e o cursor em sua página do DeviantArt, que você deverá baixar manualmente.
 
@@ -246,7 +246,7 @@ Todo o código fica em `rust-teste/` (um workspace do Cargo):
 - `janelas`: barras de título do Mac nas janelas dos outros apps; `dialogo`: os painéis Abrir/Salvar e alertas do Mac.
 - `comum`: código compartilhado (nomes, idiomas em `comum/idioma`, vidro, sombras, ajustes).
 - `instalador`: scripts de instalar, atualizar e desinstalar. `tools`: ferramentas de compilação e pacote.
-- `icones`: pacotes de ícones (Sequoia, Tahoe) e SF Symbols.
+- `icones`: os pacotes de ícones usados pelos temas (Sequoia, Tahoe).
 - `src/`: a edição antiga em C++, só para consulta. Pull requests nela não são mais aceitos.
 
 ## Desempenho
@@ -280,8 +280,8 @@ Consulte [LICENSE](LICENSE) para conhecer os termos completos.
 
 Deseja utilizar algo do WacOS em seu próprio projeto ou fazer uma adaptação? Abra uma issue e peça autorização primeiro.
 
-Os ícones, fontes, sons e papéis de parede da Apple, assim como os pacotes de ícones e cursores de terceiros incluídos no pacote de lançamento, não estão cobertos pela licença: eles pertencem aos seus respectivos proprietários e são incluídos somente para uso pessoal. Um mod do Windhawk em `docs/windhawk/bloqueio-sequoia/` é derivado de código GPL-3.0 e mantém essa licença.
+Os ícones, fontes, sons, cursores e papéis de parede incluídos no pacote de lançamento, assim como qualquer outro material de terceiros, não estão cobertos pela licença: eles pertencem aos seus respectivos proprietários e são incluídos apenas para uso pessoal e não comercial. O WacOS não reivindica direitos sobre eles, e qualquer titular pode pedir a remoção de um arquivo. Um mod do Windhawk em `docs/windhawk/bloqueio-sequoia/` é derivado de código GPL-3.0 e mantém essa licença.
 
 ## Observação
 
-Apple, macOS, Finder e nomes e ícones relacionados pertencem à Apple Inc. Este é um projeto pessoal e não comercial, sem afiliação com a Apple. Os ícones, fontes e sons incluídos são destinados somente ao uso pessoal.
+O WacOS não é um produto da Apple e não tem nenhuma afiliação, endosso ou patrocínio da Apple Inc. Não é uma porta, uma cópia nem uma versão modificada do macOS: é um shell independente, pessoal e não comercial para o Windows, que se inspira no visual do macOS. Apple, macOS, Mac OS X, Finder, Spotlight, Siri, Liquid Glass e Apple Intelligence são marcas da Apple Inc., usadas aqui apenas para descrever em que visual cada tema se inspirou. Todas pertencem à Apple. Os ícones, fontes, sons, cursores e papéis de parede de terceiros incluídos em um pacote de lançamento continuam sendo propriedade dos seus donos e destinam-se apenas ao uso pessoal.
