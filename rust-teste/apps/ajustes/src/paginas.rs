@@ -653,7 +653,7 @@ fn upd_check() {
             // bin\versao.txt e a mais nova direto do GitHub
             let versao = std::fs::read_to_string(format!("{}\\versao.txt", bin_dir())).unwrap_or_default();
             u.atual = versao.trim_start_matches('\u{feff}').lines().next().unwrap_or("").trim().to_string();
-            match comum::rede::get("api.github.com", "/repos/renzyxx/WacOS/releases/latest", "WacOS", 4 << 20) {
+            match comum::rede::get("api.github.com", "/repos/Eternity070628/WacOS/releases/latest", "WacOS", 4 << 20) {
                 Some(b) => {
                     let j = String::from_utf8_lossy(&b).to_string();
                     u.novo = comum::rede::json_field(&j, "tag_name");
@@ -734,7 +734,7 @@ pub fn atualizacao() -> Page {
             let setup = format!("{}\\WacOSSetup.exe", upd_root());
             if !std::path::Path::new(&upd_script()).exists() {
                 // issue #326: sem a instalação normal, a página da versão nova (o WacOS-Rust.zip está nela)
-                shell_open("https://github.com/renzyxx/WacOS/releases/latest", None);
+                shell_open("https://github.com/Eternity070628/WacOS/releases/latest", None);
                 return;
             }
             if std::path::Path::new(&setup).exists() {

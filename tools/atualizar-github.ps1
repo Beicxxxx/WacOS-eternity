@@ -1,4 +1,4 @@
-﻿# Updates WacOS from GitHub (System Settings > General > Software Update).
+# Updates WacOS from GitHub (System Settings > General > Software Update).
 # Every commit on GitHub builds a new package (GitHub Actions, .github\workflows\build.yml) published as the
 # "latest" release, with bin\versao.txt inside (line 1: the version, e.g. build-12; line 2: the commit; line 3: the date).
 #  -Verificar -Saida <file>: only checks (System Settings calls it when the page opens) and writes one item per line:
@@ -8,7 +8,7 @@
 # Private repository: the GitHub token goes in %APPDATA%\Shell\github-token.txt (read-only is enough).
 param([switch]$Verificar, [string]$Saida = '', [string]$Bin = '')
 $ErrorActionPreference = 'Stop'
-$repo = 'renzyxx/WacOS'
+$repo = 'Eternity070628/WacOS'
 if (-not $Bin) { $Bin = Join-Path $env:LOCALAPPDATA 'Programs\WacOS\bin' }
 $out = New-Object System.Collections.Generic.List[string]
 

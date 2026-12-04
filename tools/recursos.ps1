@@ -1,4 +1,4 @@
-﻿# Gera os recursos de cada programa: ícone (.ico feito do PNG do pacote em icones\sequoia) e VERSIONINFO
+# Gera os recursos de cada programa: ícone (.ico feito do PNG do pacote em icones\sequoia) e VERSIONINFO
 # com o nome em inglês que o Gerenciador de Tarefas mostra. Chamado pelo build.cmd; saída em bin\obj\res.
 # Sem o pacote de ícones (pasta icones\sequoia), gera só a versão (o .exe fica com o ícone padrão).
 param([string]$Out = (Join-Path $PSScriptRoot '..\bin\obj\res'))
@@ -95,7 +95,7 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "WacOS"
-      VALUE "Comments", "https://github.com/renzyxx/WacOS"
+      VALUE "Comments", "https://github.com/Eternity070628/WacOS"
       VALUE "LegalCopyright", "Copyright (c) 2026 renzyxx. All rights reserved."
       VALUE "FileDescription", "$desc"
       VALUE "FileVersion", "1.0.0.0"

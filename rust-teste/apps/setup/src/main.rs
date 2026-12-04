@@ -638,7 +638,7 @@ fn register_uninstall() {
     reg_set_str(hk, UNINST_KEY, Some("Publisher"), "WacOS");
     reg_set_str(hk, UNINST_KEY, Some("DisplayIcon"), &format!("{setup},0"));
     reg_set_str(hk, UNINST_KEY, Some("InstallLocation"), &dest);
-    reg_set_str(hk, UNINST_KEY, Some("URLInfoAbout"), "https://github.com/renzyxx/WacOS");
+    reg_set_str(hk, UNINST_KEY, Some("URLInfoAbout"), "https://github.com/Eternity070628/WacOS");
     reg_set_str(hk, UNINST_KEY, Some("UninstallString"), &format!("\"{setup}\" --desinstalar"));
     reg_set_str(hk, UNINST_KEY, Some("ModifyPath"), &format!("\"{setup}\""));
     reg_set_dword(hk, UNINST_KEY, "NoRepair", 1);
@@ -1233,13 +1233,13 @@ fn json_str(j: &str, key: &str, from: usize) -> Option<(String, usize)> {
 }
 /// sem a API (limite de 60 por hora por IP): a página pública da release tem o mesmo
 fn check_github_pagina() -> Option<Release> {
-    let pg = String::from_utf8_lossy(&http_get("github.com", "/renzyxx/WacOS/releases/latest", "text/html", None, &|_, _| {})).to_string();
-    let ea = "/renzyxx/WacOS/releases/expanded_assets/";
+    let pg = String::from_utf8_lossy(&http_get("github.com", "/Eternity070628/WacOS/releases/latest", "text/html", None, &|_, _| {})).to_string();
+    let ea = "/Eternity070628/WacOS/releases/expanded_assets/";
     let i = pg.find(ea)? + ea.len();
     let e = pg[i..].find(['"', '\'', '?', '#'])? + i;
     let tag = pg[i..e].to_string();
     let as_ = String::from_utf8_lossy(&http_get("github.com", &format!("{ea}{tag}"), "text/html", None, &|_, _| {})).to_string();
-    let dl = format!("/renzyxx/WacOS/releases/download/{tag}/");
+    let dl = format!("/Eternity070628/WacOS/releases/download/{tag}/");
     let mut from = 0;
     while let Some(q) = as_[from..].find(&dl).map(|x| x + from) {
         let qe = as_[q..].find('"')? + q;
@@ -1266,7 +1266,7 @@ fn check_github() {
         // edição em Rust: as releases do GitHub são do C++; instala só do pacote local (build-rust.ps1)
         return;
     }
-    let j = String::from_utf8_lossy(&http_get("api.github.com", "/repos/renzyxx/WacOS/releases/latest", "application/vnd.github+json", None, &|_, _| {})).to_string();
+    let j = String::from_utf8_lossy(&http_get("api.github.com", "/repos/Eternity070628/WacOS/releases/latest", "application/vnd.github+json", None, &|_, _| {})).to_string();
     let mut r = Release::default();
     let mut err = String::new();
     if j.is_empty() {
@@ -2105,7 +2105,7 @@ fn next() {
             return;
         }
         Page::Error => {
-            shell_open("https://github.com/renzyxx/WacOS/releases/latest", None);
+            shell_open("https://github.com/Eternity070628/WacOS/releases/latest", None);
             unsafe {
                 let _ = PostMessageW(a().hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             }
