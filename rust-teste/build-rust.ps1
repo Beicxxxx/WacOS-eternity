@@ -1,4 +1,4 @@
-﻿# Build da versão em Rust do WacOS, separada da do C++ (não usa nem mexe no build.cmd, no tools\publicar.ps1 nem em
+# Build da versão em Rust do WacOS, separada da do C++ (não usa nem mexe no build.cmd, no tools\publicar.ps1 nem em
 # bin\). Saída: rust-teste\dist\WacOS-Rust\bin com os mesmos nomes de arquivo do C++, pronta para o instalar-rust.ps1.
 #   powershell -File rust-teste\build-rust.ps1 [-SemRecursos] [-Debug]
 # Passos: 1) ícones e VERSIONINFO pelo mesmo tools\recursos.ps1 do C++, mas numa pasta própria (target\res), e o rc
@@ -23,8 +23,11 @@ else { Remove-Item Env:WACOS_EDICAO_UNICA -ErrorAction SilentlyContinue; Remove-
 
 if (-not $SemRecursos) {
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\recursos.ps1') -Out $res | Out-Null
-    # o rc.exe mais novo do Windows SDK
-    $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" -ErrorAction SilentlyContinue |
+    # o rc.exe mais novo do Windows SDK (na pasta padrao ou na que o instalador registrou)
+    $kits = @("${env:ProgramFiles(x86)}\Windows Kits\10")
+    $sdkKey = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Microsoft SDKs\Windows\v10.0'
+    if (Test-Path $sdkKey) { $inst = (Get-ItemProperty $sdkKey).InstallationFolder; if ($inst) { $kits += $inst.TrimEnd('\') } }
+    $rc = @($kits | ForEach-Object { Get-ChildItem "$($_)\bin\*\x64\rc.exe" -ErrorAction SilentlyContinue }) |
         Sort-Object { [version]($_.Directory.Parent.Name) } -ErrorAction SilentlyContinue | Select-Object -Last 1
     if (-not $rc) { throw 'rc.exe do Windows SDK não encontrado (instale o Windows 10/11 SDK)' }
     $inc = Join-Path (Split-Path (Split-Path (Split-Path $rc.FullName))) '..\Include'
