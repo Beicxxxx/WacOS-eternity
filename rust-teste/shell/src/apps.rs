@@ -1481,7 +1481,14 @@ fn packaged_aumid(path: &str) -> String {
     let pfn = format!("{}_{}", &folder[..u], &folder[pubi + 2..]);
     let want = base_name(path).to_lowercase();
     let mut app_id = String::new();
-    if let Ok(x) = std::fs::read(format!("{}\\AppxManifest.xml", &path[..f1])) {
+    // a pasta gravada pode ser de uma versão que a atualização do app já apagou (Claude 8.x no Dock com o 18.x
+    // instalado): o manifesto vem então da pasta instalada agora. Sem manifesto, nada de chutar "App": o id errado não
+    // abre (0x80270254) e o Dock nem chegava a tentar o destino gravado, que estava certo
+    let manifesto = std::fs::read(format!("{}\\AppxManifest.xml", &path[..f1]))
+        .ok()
+        .or_else(|| ui::pasta_do_pacote(&pfn).and_then(|d| std::fs::read(format!("{d}\\AppxManifest.xml")).ok()));
+    let Some(x) = manifesto else { return String::new() };
+    {
         if x.len() <= 16 * 1024 * 1024 {
             let x = String::from_utf8_lossy(&x).into_owned();
             let lx = x.to_lowercase();
@@ -1600,13 +1607,36 @@ fn our_app(path: &str) -> String {
     }
     mine
 }
+/// app da Loja: WindowsApps\Nome_versão_arquitetura__editor muda a cada atualização e a pasta antiga some; a
+/// WindowsApps não deixa listar (o newest_version não acha a nova), então a pasta de agora vem do pacote instalado
+fn windowsapps_atual(path: &str) -> String {
+    let low = path.to_lowercase();
+    let Some(w_) = low.find("\\windowsapps\\") else { return path.into() };
+    if exists(path) {
+        return path.into();
+    }
+    let f0 = w_ + 13;
+    let Some(f1) = path[f0..].find('\\').map(|x| x + f0) else { return path.into() };
+    let folder = &path[f0..f1];
+    let (Some(u), Some(pubi)) = (folder.find('_'), folder.rfind("__")) else { return path.into() };
+    if pubi <= u {
+        return path.into();
+    }
+    let Some(dir) = ui::pasta_do_pacote(&format!("{}_{}", &folder[..u], &folder[pubi + 2..])) else { return path.into() };
+    let novo = format!("{dir}{}", &path[f1..]);
+    if exists(&novo) {
+        novo
+    } else {
+        path.into()
+    }
+}
 fn heal(a: &mut App) -> bool {
     if a.finder {
         return false;
     }
-    let exe = if a.exe.is_empty() { String::new() } else { our_app(&newest_version(&a.exe)) };
+    let exe = if a.exe.is_empty() { String::new() } else { our_app(&newest_version(&windowsapps_atual(&a.exe))) };
     let launch_is_path = a.launch.len() > 4 && a.launch.as_bytes()[1] == b':' && a.launch.to_lowercase().ends_with(".exe");
-    let launch = if launch_is_path { our_app(&newest_version(&a.launch)) } else { a.launch.clone() };
+    let launch = if launch_is_path { our_app(&newest_version(&windowsapps_atual(&a.launch))) } else { a.launch.clone() };
     if lower(&exe) == lower(&a.exe) && launch == a.launch {
         return false;
     }
