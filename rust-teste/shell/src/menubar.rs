@@ -2279,10 +2279,10 @@ fn click(p: Ponto, right: bool) {
                     name = tr("(sem nome)");
                 }
                 let i = i as i32;
-                // clicar no app abre o menu do próprio app (o botão direito no ícone da bandeja), como clicar num ícone
-                // da barra do Mac. Antes o app abria um submenu só com as opções do WacOS, e as funções do app ficavam
-                // escondidas em "Menu do App"
-                let mut app = it(&name, 1001 + i * 8);
+                // o app na lista faz o mesmo que o ícone na bandeja do Windows: clique esquerdo = clique esquerdo no ícone
+                // (em geral abre a janela do app); botão direito ou Ctrl+clique = o menu do próprio app. Antes o app abria
+                // um submenu só com as opções do WacOS, e as funções do app ficavam escondidas em "Menu do App"
+                let mut app = it(&name, 1000 + i * 8).alt(1001 + i * 8);
                 // o ícone do app na linha; os de uma cor só saem na cor do texto do menu
                 app.img = 32;
                 app.img_px = crate::barraicones::resolve(t, 32, ui::dark() && !liquid::leopard(), true);
