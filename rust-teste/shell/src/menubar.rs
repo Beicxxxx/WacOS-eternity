@@ -2268,6 +2268,8 @@ fn click(p: Ponto, right: bool) {
             // aparecerem duas vezes na lista (a » mostra primeiro os que não couberam)
             let na_barra: Vec<i32> = bs().hits.iter().filter(|x| x.kind == Kind::Tray).map(|x| x.index).collect();
             let mut da_barra = Vec::new();
+            // as opções do WacOS de cada ícone (abrir, mostrar na barra, ícone, encerrar), num submenu no fim da lista
+            let mut opcoes = Vec::new();
             for (i, t) in icons.iter().enumerate() {
                 if t.hidden || t.icon.0.is_null() || tray::is_privacy(t) {
                     continue;
@@ -2276,11 +2278,17 @@ fn click(p: Ponto, right: bool) {
                 if name.is_empty() {
                     name = tr("(sem nome)");
                 }
-                let mut item = it(&name, 0);
-                // o ícone do app na linha; os de uma cor só saem na cor do texto do menu
-                item.img = 32;
-                item.img_px = crate::barraicones::resolve(t, 32, ui::dark() && !liquid::leopard(), true);
                 let i = i as i32;
+                // clicar no app abre o menu do próprio app (o botão direito no ícone da bandeja), como clicar num ícone
+                // da barra do Mac. Antes o app abria um submenu só com as opções do WacOS, e as funções do app ficavam
+                // escondidas em "Menu do App"
+                let mut app = it(&name, 1001 + i * 8);
+                // o ícone do app na linha; os de uma cor só saem na cor do texto do menu
+                app.img = 32;
+                app.img_px = crate::barraicones::resolve(t, 32, ui::dark() && !liquid::leopard(), true);
+                let mut item = it(&name, 0);
+                item.img = 32;
+                item.img_px = app.img_px.clone();
                 // PR #358: também o ícone estilizado, um ícone próprio e voltar ao padrão
                 let (embutido, estilizado, restaurar) = crate::barraicones::menu_flags(t);
                 item.sub = vec![it(&tr("Abrir"), 1000 + i * 8), it(&tr("Menu do App"), 1001 + i * 8), sep(), it(&tr("Mostrar na barra de menus"), 1002 + i * 8).checked(is_shown(t)), sep()];
@@ -2292,10 +2300,11 @@ fn click(p: Ponto, right: bool) {
                 // issue #447: fechar o app de segundo plano direto daqui (antes só pelo "Menu do App", achando o Sair dele)
                 item.sub.push(sep());
                 item.sub.push(it(&tr("Encerrar"), 1006 + i * 8));
+                opcoes.push(item);
                 if na_barra.contains(&i) {
-                    da_barra.push(item);
+                    da_barra.push(app);
                 } else {
-                    items.push(item);
+                    items.push(app);
                 }
             }
             if !da_barra.is_empty() {
@@ -2305,6 +2314,14 @@ fn click(p: Ponto, right: bool) {
                 let mut barra = it(&tr("Barra de Menus"), 0);
                 barra.sub = da_barra;
                 items.push(barra);
+            }
+            if !opcoes.is_empty() {
+                if !items.is_empty() {
+                    items.push(sep());
+                }
+                let mut o = it(&tr("Opções dos Ícones"), 0);
+                o.sub = opcoes;
+                items.push(o);
             }
             let id = show_at(hit, &items);
             if id >= 1000 {
