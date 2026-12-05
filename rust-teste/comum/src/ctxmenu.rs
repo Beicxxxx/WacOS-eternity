@@ -71,6 +71,9 @@ pub struct Item {
     /// imagem na coluna do ícone: img x img pixels BGRA pré-multiplicados, desenhada em 16 pt
     pub img_px: Vec<u8>,
     pub img: u32,
+    /// id devolvido quando o item é solto com o botão direito (ou Ctrl+clique, como no Mac); 0 = o mesmo de `id`.
+    /// Usado na lista da bandeja: clique esquerdo e direito no ícone do Windows fazem coisas diferentes
+    pub alt_id: i32,
 }
 
 impl Item {
@@ -98,6 +101,10 @@ impl Item {
     }
     pub fn icon(mut self, i: u16) -> Self {
         self.icon = i;
+        self
+    }
+    pub fn alt(mut self, id: i32) -> Self {
+        self.alt_id = id;
         self
     }
 }
@@ -581,6 +588,8 @@ struct MItem {
     dots: Vec<Dot>,
     /// submenu original, relido ao abrir (extensões que completam depois)
     src: isize,
+    /// != 0: cmd devolvido no botão direito ou Ctrl+clique (Item::alt_id)
+    alt: u32,
 }
 /// tem submenu, mesmo que ainda não lido (extensão que preenche depois)
 fn has_sub(m: &MItem) -> bool {
@@ -1637,7 +1646,7 @@ fn on_mouse_move(li: usize, p: POINT) {
 }
 /// o soltar do mesmo clique que abriu o menu (quem abre no apertar: os Ajustes) não escolhe nada; como no Mac, só vale se
 /// o ponteiro andou (perto da borda o menu abria por cima do ponteiro e "abria e fechava": issue #40)
-fn on_button_up(li: usize, p: POINT) {
+fn on_button_up(li: usize, p: POINT, right: bool) {
     let Some(s) = ses() else { return };
     let op = *OPEN_PT.get();
     if li == 0 && unsafe { GetTickCount() }.wrapping_sub(*OPEN_TICK.get()) < 500 && (p.x - op.x).abs() <= 3 && (p.y - op.y).abs() <= 3 {
@@ -1673,6 +1682,9 @@ fn on_button_up(li: usize, p: POINT) {
             open_sub(li, i as usize);
         }
         return;
+    }
+    if right && it.alt != 0 {
+        it.cmd = it.alt;
     }
     s.result = it;
     s.done = true;
@@ -2122,7 +2134,9 @@ unsafe extern "system" fn popup_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
         WM_LBUTTONUP | WM_RBUTTONUP if li >= 0 => {
             let mut p = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
             let _ = ClientToScreen(h, &mut p);
-            on_button_up(li as usize, p);
+            // botão direito, ou Ctrl+clique como no Mac: o item pode devolver outro id (Item::alt_id)
+            let right = m == WM_RBUTTONUP || w_.0 & windows::Win32::System::SystemServices::MK_CONTROL.0 as usize != 0;
+            on_button_up(li as usize, p, right);
             LRESULT(0)
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => LRESULT(0),
@@ -2243,7 +2257,7 @@ fn to_mitems(items: &[Item]) -> Vec<MItem> {
             if it.separator {
                 return msep();
             }
-            let mut m = MItem { label: it.label.clone(), cmd: it.id as u32, checked: it.checked, disabled: it.disabled, shortcut: it.shortcut.clone(), icon: it.icon, swatch: it.swatch, dots: it.dots.clone(), sub: to_mitems(&it.sub), ..Default::default() };
+            let mut m = MItem { label: it.label.clone(), cmd: it.id as u32, checked: it.checked, disabled: it.disabled, shortcut: it.shortcut.clone(), icon: it.icon, swatch: it.swatch, dots: it.dots.clone(), sub: to_mitems(&it.sub), alt: it.alt_id as u32, ..Default::default() };
             if it.img != 0 && it.img_px.len() == (it.img * it.img * 4) as usize {
                 m.img = it.img;
                 m.img_px = it.img_px.clone();
