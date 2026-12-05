@@ -212,6 +212,30 @@ fn launch(exe: &str, args: &str) {
         ABRINDO.fetch_sub(1, Ordering::SeqCst);
     });
 }
+/// o exe em uso não pode ser sobrescrito: guarda ao lado como .new e tenta trocar agora mesmo.
+/// Se algum processo estiver com o arquivo aberto (o WacOSGancho.dll mora dentro do Explorador e
+/// do Chrome, então fechar o Shell não basta), a troca fica marcada para o próximo boot, quando
+/// ninguém tem o arquivo aberto. Em paralelo um cmd escondido insiste na troca imediata.
+fn agendar_troca(novo: &str, de: &str) {
+    let (wn, wd) = (wz(novo), wz(de));
+    unsafe {
+        if MoveFileExW(pc(&wn), pc(&wd), MOVEFILE_REPLACE_EXISTING).is_ok() {
+            return;
+        }
+        if MoveFileExW(pc(&wn), pc(&wd), MOVEFILE_REPLACE_EXISTING | MOVEFILE_DELAY_UNTIL_REBOOT).is_ok() {
+            anota(&format!("adiado para o próximo reinício: {}", leaf(de)));
+        }
+    }
+    let cmd = format!("/c ping -n 2 127.0.0.1 >nul & for /L %i in (1,1,120) do @(move /Y \"{novo}\" \"{de}\" >nul 2>&1 && exit /b 0 || ping -n 2 127.0.0.1 >nul)");
+    let (e, a, d) = (wz("cmd.exe"), wz(&cmd), wz(&parent(de)));
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            ShellExecuteW(None, w!("open"), pc(&e), pc(&a), pc(&d), SW_HIDE);
+            CoUninitialize();
+        }
+    });
+}
 fn wait_gone(exe: &str, ms: u32) -> bool {
     let mut t_ = 0;
     while t_ < ms {
@@ -487,11 +511,26 @@ fn del_file(p_: &str) -> bool {
     let z = wz(p_);
     unsafe { DeleteFileW(pc(&z)).is_ok() }
 }
-/// copia; arquivo preso (exe aberto): renomeia o velho para a pasta de antigos e copia de novo
+/// o destino já tem exatamente este conteúdo? (arquivo preso por estar aberto não precisa de troca)
+fn same_content(a: &str, b: &str) -> bool {
+    let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+    if x.len() != y.len() {
+        return false;
+    }
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(p), Ok(q)) => p == q,
+        _ => false,
+    }
+}
+/// copia; arquivo preso (exe aberto): se o conteúdo já é o mesmo não há o que trocar, senão
+/// renomeia o velho para a pasta de antigos e copia de novo
 fn copy_one(from: &str, to: &str) -> bool {
     mk_dirs(&parent(to));
     if copy_file(from, to) {
         del_file(&format!("{to}:Zone.Identifier"));
+        return true;
+    }
+    if same_content(from, to) {
         return true;
     }
     let st = app2d::local_now();
@@ -505,7 +544,8 @@ fn copy_one(from: &str, to: &str) -> bool {
     }
     false
 }
-fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> i32 {
+/// devolve quantos arquivos falharam e quais falharam (origem e destino)
+fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> (i32, Vec<(String, String)>) {
     let mut files = Vec::new();
     for (s, d) in trees {
         let mut f = Vec::new();
@@ -513,9 +553,11 @@ fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> i32 {
         files.extend(f.iter().map(|r| (format!("{s}\\{r}"), format!("{d}\\{r}"))));
     }
     let mut fails = 0;
+    let mut falhos: Vec<(String, String)> = Vec::new();
     for (i, (a_, b)) in files.iter().enumerate() {
         if !copy_one(a_, b) {
             fails += 1;
+            falhos.push((a_.clone(), b.clone()));
         }
         if i % 8 == 0 {
             status(&format!("{}{}", t("Copiando ", "Copying "), leaf(b)));
@@ -523,7 +565,7 @@ fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> i32 {
         }
     }
     set_prog(p1);
-    fails
+    (fails, falhos)
 }
 fn shell_delete(path: &str) {
     let mut from = w(path);
@@ -563,6 +605,13 @@ fn close_everything() -> bool {
         launch("explorer.exe", "");
     }
     true
+}
+/// o Shell foi fechado para copiar os arquivos: se a atualização parar no meio, ele volta agora
+fn reabrir_shell() {
+    let exe = format!("{}\\bin\\WacOSShell.exe", p().dest);
+    if exists(&exe) && !running("WacOSShell.exe") {
+        launch(&exe, "");
+    }
 }
 fn programs() -> String {
     known(&FOLDERID_Programs)
@@ -665,12 +714,19 @@ fn do_install(update: bool) {
         if is_dir(&format!("{src}\\cursor-leopard\\Leopard")) {
             trees.push((format!("{src}\\cursor-leopard\\Leopard"), format!("{dest}\\cursor\\Leopard")));
         }
-        let fails = copy_trees(&trees, 0.05, 0.7);
-        // o próprio instalador vai junto (Aplicativos instalados chama ele para desinstalar)
-        if exists(&format!("{src}\\WacOSSetup.exe")) {
-            copy_one(&format!("{src}\\WacOSSetup.exe"), &format!("{dest}\\WacOSSetup.exe"));
-        } else if !p().me.eq_ignore_ascii_case(&format!("{dest}\\WacOSSetup.exe")) {
-            copy_one(&p().me.clone(), &format!("{dest}\\WacOSSetup.exe"));
+        let (fails, falhos) = copy_trees(&trees, 0.05, 0.7);
+        // o próprio instalador vai junto (Aplicativos instalados chama ele para desinstalar).
+        // Ele é este processo, que está em execução: a cópia direta falhava sempre e a correção do
+        // instalador nunca chegava ao disco (a build-68 continuava instalando com o setup antigo).
+        // Vai como .new e um cmd troca quando este processo sair.
+        let de_exe = format!("{dest}\\WacOSSetup.exe");
+        let se_exe = if exists(&format!("{src}\\WacOSSetup.exe")) { format!("{src}\\WacOSSetup.exe") } else { p().me.clone() };
+        if !se_exe.eq_ignore_ascii_case(&de_exe) {
+            let novo = format!("{de_exe}.new");
+            let _ = del_file(&novo);
+            if copy_file(&se_exe, &novo) {
+                agendar_troca(&novo, &de_exe);
+            }
         }
         for d in ["instalar.cmd", "atualizar.cmd", "desinstalar.cmd", "instalar.ps1", "desinstalar.ps1"] {
             if exists(&format!("{src}\\{d}")) {
@@ -678,9 +734,30 @@ fn do_install(update: bool) {
             }
         }
         del_file(&format!("{dest}\\bin\\WacOSWindow32Host.exe"));
-        anota(&format!("copiado: bin, icones, sons, tools{}", if fails > 0 { format!(" ({fails} arquivo(s) não copiados)") } else { String::new() }));
-        if fails > 0 {
+        let nomes: Vec<String> = falhos.iter().map(|(_, b)| b.clone()).collect();
+        anota(&format!("copiado: bin, icones, sons, tools{}", if fails > 0 { format!(" ({fails} arquivo(s) não copiados: {})", nomes.join(", ")) } else { String::new() }));
+        // Um ícone, um som ou uma DLL de gancho ainda carregada noutro processo (antivírus lendo, Explorer com
+        // o gancho do WacOS) não pode derrubar a atualização inteira: o Shell já foi fechado e, parando aqui, o
+        // usuário ficava sem a atualização E sem o desktop. O que não deu para trocar agora vai para o lado
+        // como .new e um cmd escondido troca assim que este processo sair (o mesmo truque do próprio setup).
+        let mut pendentes: Vec<String> = Vec::new();
+        for (de, para) in &falhos {
+            let novo = format!("{para}.new");
+            let _ = del_file(&novo);
+            if copy_file(de, &novo) {
+                agendar_troca(&novo, para);
+                pendentes.push(para.clone());
+            }
+        }
+        if !pendentes.is_empty() {
+            let lista: Vec<String> = pendentes.iter().map(|p| leaf(p)).collect();
+            anota(&format!("adiado: {} (trocado por um cmd escondido quando o instalador sair)", lista.join(", ")));
+        }
+        // só o próprio Shell, e só se nem a troca adiada deu certo, é motivo para desistir (sem ele não há desktop)
+        let shell_solto = nomes.iter().any(|n| leaf(n).eq_ignore_ascii_case("WacOSShell.exe")) && !pendentes.iter().any(|p| leaf(p).eq_ignore_ascii_case("WacOSShell.exe"));
+        if shell_solto {
             fail(&format!("{fails}{}", t(" arquivo(s) não puderam ser copiados. Feche os apps do WacOS e tente de novo.", " file(s) could not be copied. Close the WacOS apps and try again.")));
+            reabrir_shell();
             done(false);
             return;
         }
@@ -708,6 +785,8 @@ fn do_install(update: bool) {
         }
         status(&t("Atualizado.", "Updated."));
         set_prog(1.0);
+        // o Shell foi fechado no começo da atualização: sem isto ela terminava com o desktop vazio
+        reabrir_shell();
         done(true);
         return;
     }
@@ -756,7 +835,7 @@ fn do_install(update: bool) {
         if let Some(cur_name) = cur_name {
             status(&t("Aplicando o cursor do Mac…", "Applying the Mac cursor…"));
             let cdir = format!("{dest}\\cursor\\{cur_name}");
-            copy_trees(&[(format!("{src}\\cursor\\{cur_name}"), cdir.clone())], 0.8, 0.84);
+            let _ = copy_trees(&[(format!("{src}\\cursor\\{cur_name}"), cdir.clone())], 0.8, 0.84);
             let ck = "Control Panel\\Cursors";
             for l in lines(&read_text(&format!("{src}\\cursor\\cursores.txt"))) {
                 let Some((papel, arq)) = l.split_once('=') else { continue };
