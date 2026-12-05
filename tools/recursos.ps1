@@ -96,7 +96,7 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "WacOS"
       VALUE "Comments", "https://github.com/Eternity070628/WacOS"
-      VALUE "LegalCopyright", "Copyright (c) 2026 renzyxx. All rights reserved."
+      VALUE "LegalCopyright", "Copyright (c) 2026 Eternity070628. All rights reserved."
       VALUE "FileDescription", "$desc"
       VALUE "FileVersion", "1.0.0.0"
       VALUE "InternalName", "$nome"

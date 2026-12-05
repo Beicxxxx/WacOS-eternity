@@ -1,4 +1,4 @@
-﻿// Barra de título do Mac nas janelas dos outros programas (ver src\janelas\macjanela.cpp).
+// Barra de título do Mac nas janelas dos outros programas (ver src\janelas\macjanela.cpp).
 // O gancho é posto só na thread de cada janela elegível de um programa permitido: jogos, launchers
 // e anti-cheat nunca recebem a DLL. Programas de 32 bits passam pelo MacJanela32Host.exe.
 // Desligar: janelas_mac=0 em ajustes.txt. Excluir mais programas: %APPDATA%\Shell\janelas-excluidas.txt (os jogos
@@ -36,7 +36,7 @@ const UINT HOST_HOOK = WM_APP + 1, HOST_QUIT = WM_APP + 2;
 
 // Jogos, launchers, anti-cheat, partes do próprio Windows e apps cuja janela a DLL quebra: nunca recebem a DLL
 const wchar_t* EXCLUDED_EXE[] = {
-    // apps Qt e de jogo cuja janela a DLL quebra (PRs #224 e #225 do 404-Page-Found, 28/11/2026):
+    // apps Qt e de jogo cuja janela a DLL quebra (PRs #224 e #225, 28/11/2026):
     // Premiere Pro (issue #219): atalhos de teclado (espaço, Ctrl+S) e o fechar da barra paravam;
     // VLC (issue #220): barra quebrada e o duplo clique não ia para a tela cheia com a janela pequena;
     // GeForce NOW (issues #195 e #197): os botões do Windows apareciam na barra e o jogo abria numa janela pequena
