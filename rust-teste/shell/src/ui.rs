@@ -1277,9 +1277,16 @@ unsafe fn imagem_do_item(f: &IShellItemImageFactory, px: i32, icon_only: bool) -
 /// quadrado da cor de destaque (vermelho no PC de quem relatou). A barra de tarefas usa o logo sem placa do pacote
 /// (<logo>.targetsize-N_altform-unplated.png): o mesmo aqui, o menor que cubra px (ou o maior que houver)
 fn logo_sem_placa(aumid: &str, px: i32) -> Option<Img> {
-    use comum::windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
     let (familia, app_id) = aumid.split_once('!')?;
-    let dir = unsafe {
+    let dir = pasta_do_pacote(familia)?;
+    let man = std::fs::read_to_string(format!("{dir}\\AppxManifest.xml")).ok()?;
+    logo_do_manifesto(&man, app_id, &dir, px)
+}
+/// a pasta instalada agora do pacote desta família (Nome_editor): muda a cada atualização do app
+/// (WindowsApps\Nome_versão_arquitetura__editor)
+pub fn pasta_do_pacote(familia: &str) -> Option<String> {
+    use comum::windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
+    unsafe {
         let fam = wz(familia);
         let (mut n, mut buf) = (0u32, 0u32);
         let _ = GetPackagesByPackageFamily(pc(&fam), &mut n, None, &mut buf, PWSTR::null());
@@ -1300,9 +1307,11 @@ fn logo_sem_placa(aumid: &str, px: i32) -> Option<Img> {
         if GetPackagePathByFullName(PCWSTR(nomes[0].0), &mut len, PWSTR(p.as_mut_ptr())).is_err() {
             return None;
         }
-        from_w(&p)
-    };
-    let man = std::fs::read_to_string(format!("{dir}\\AppxManifest.xml")).ok()?;
+        Some(from_w(&p))
+    }
+}
+fn logo_do_manifesto(man: &str, app_id: &str, dir: &str, px: i32) -> Option<Img> {
+    let dir = dir.to_string();
     // o Square44x44Logo da <Application Id="..."> deste app (ou o primeiro do manifesto)
     let bloco = man.find(&format!("Id=\"{app_id}\"")).map(|i| &man[i..]).unwrap_or(&man);
     let k = bloco.find("Square44x44Logo=\"")? + "Square44x44Logo=\"".len();
