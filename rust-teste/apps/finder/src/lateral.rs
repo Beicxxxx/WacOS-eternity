@@ -187,10 +187,35 @@ fn drives(out: &mut Vec<SideEntry>, title: &str, clouds: &[(String, String, u8)]
             }
         }
     }
+    // issue #209: os telefones (MTP) ligados agora entram como dispositivos, como no Finder do Mac
+    for d in telefones() {
+        out.push(side(&d.nome, &format!("mtp:{}", d.id), 0xE8EA, false));
+    }
     if !remotos.is_empty() {
         out.push(side(&tr("Locais Remotos"), "", 0, true));
         out.extend(remotos);
     }
+}
+/// issue #209: os aparelhos MTP ligados agora. O WPD abre o COM e conversa com cada telefone, o que
+/// leva dezenas de milissegundos: o resultado fica guardado 10 s para a barra lateral não pagar isso a
+/// cada redesenho. Sem aparelho, a lista vazia é o normal e nenhuma linha aparece.
+fn telefones() -> Vec<comum::wpd::Dispositivo> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<comum::wpd::Dispositivo>)>>> = OnceLock::new();
+    let m = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = m.lock() {
+        if let Some((t, v)) = g.as_ref() {
+            if t.elapsed() < Duration::from_secs(10) {
+                return v.clone();
+            }
+        }
+    }
+    let v = comum::wpd::listar_dispositivos();
+    if let Ok(mut g) = m.lock() {
+        *g = Some((Instant::now(), v.clone()));
+    }
+    v
 }
 pub fn build_sidebar() {
     // guarda quais seções estavam recolhidas

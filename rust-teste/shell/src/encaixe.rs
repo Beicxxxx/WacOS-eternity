@@ -253,17 +253,18 @@ fn place(h: HWND, want: RECT) {
         let vis = visible(h, &mut wr);
         let r = RECT { left: want.left - (vis.left - wr.left), top: want.top - (vis.top - wr.top), right: want.right + (wr.right - vis.right), bottom: want.bottom + (wr.bottom - vis.bottom) };
         let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        // tamanho mínimo maior que o quarto: a janela crescia para baixo/direita a partir do canto de cima e, nos cantos
-        // de baixo (ou à direita), saía da tela (#205). Encostada na borda de baixo/direita, sobe/vai para a esquerda
+        // tamanho mínimo maior que o quarto: a janela crescia para baixo/direita a partir do canto pedido e, nos cantos
+        // de baixo e à direita, saía da tela (#205; issue #2: "offset no terceiro canto"). O que passou do alvo volta,
+        // mas nunca além do próprio alvo. Antes isto comparava com o rcWork do Windows, que é maior que a área útil do
+        // Shell (barra de menus e Dock), então nos cantos de baixo o ajuste praticamente nunca acontecia.
         let mut now = RECT::default();
         let _ = GetWindowRect(h, &mut now);
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetMonitorInfoW(MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-            let dy = if now.bottom > r.bottom && want.bottom >= mi.rcWork.bottom { r.bottom - now.bottom } else { 0 };
-            let dx = if now.right > r.right && want.right >= mi.rcWork.right { r.right - now.right } else { 0 };
-            if dx != 0 || dy != 0 {
-                let _ = SetWindowPos(h, None, now.left + dx, now.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            }
+        let (e_r, e_b) = (r.right - want.right, r.bottom - want.bottom); // bordas invisíveis
+        let (vis_r, vis_b) = (now.right - e_r, now.bottom - e_b);
+        let dx = if vis_r > want.right { (now.left - want.left).min(vis_r - want.right).max(0) } else { 0 };
+        let dy = if vis_b > want.bottom { (now.top - want.top).min(vis_b - want.bottom).max(0) } else { 0 };
+        if dx != 0 || dy != 0 {
+            let _ = SetWindowPos(h, None, now.left - dx, now.top - dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
 }

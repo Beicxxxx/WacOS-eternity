@@ -189,15 +189,17 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
             let (il, it, ir, ib) = insets(i); // bordas invisíveis ficam para fora, como no ampliar
             let _ = SetWindowPos(h, None, t.left - il, t.top - it, (t.right - t.left) + il + ir, (t.bottom - t.top) + it + ib, SWP_NOZORDER | SWP_NOACTIVATE);
             {
-                // tamanho mínimo maior que o quarto: nos cantos de baixo/direita a janela saía da tela (#205); sobe até caber
+                // tamanho mínimo maior que o quarto: a janela crescia para baixo/direita a partir do canto pedido e, nos
+                // cantos de baixo e à direita, ficava fora da tela (#205; issue #2: "offset no terceiro canto"). O que
+                // passou do alvo volta, mas nunca além do próprio alvo (a área útil do Shell: barra de menus e Dock).
+                // Antes isto comparava com o rcWork do Windows, que é maior que a área útil: nos cantos de baixo o
+                // ajuste nunca acontecia.
                 let now = win_rect(h);
-                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                if GetMonitorInfoW(MonitorFromRect(&t, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-                    let dy = if now.bottom - ib > t.bottom && t.bottom >= mi.rcWork.bottom { t.bottom - (now.bottom - ib) } else { 0 };
-                    let dx = if now.right - ir > t.right && t.right >= mi.rcWork.right { t.right - (now.right - ir) } else { 0 };
-                    if dx != 0 || dy != 0 {
-                        let _ = SetWindowPos(h, None, now.left + dx, now.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                    }
+                let (vis_r, vis_b) = (now.right - ir, now.bottom - ib);
+                let dx = if vis_r > t.right { (now.left - t.left).min(vis_r - t.right).max(0) } else { 0 };
+                let dy = if vis_b > t.bottom { (now.top - t.top).min(vis_b - t.bottom).max(0) } else { 0 };
+                if dx != 0 || dy != 0 {
+                    let _ = SetWindowPos(h, None, now.left - dx, now.top - dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 }
             }
             i.tiled = true;
@@ -622,6 +624,13 @@ pub fn attach(h: HWND, mode: i32) {
             return;
         }
         i.custom = mode == 2;
+        // issue #2 (Tencent Docs, Electron 42 / Chromium 148): sem a assinatura do GetBrowserLayoutParams
+        // não há como pedir espaço para os botões do Mac, e a faixa desenharia os botões por cima das abas.
+        // Nesse caso a janela deixa de ser "custom": o wacOS assume a barra do app inteira, como em
+        // qualquer outro programa (o Chrome, que casa com a assinatura, continua com os botões nas abas).
+        if i.custom && class_name(h).starts_with("Chrome_WidgetWin") && !gancho_abas(true) {
+            i.custom = false;
+        }
         if !i.custom {
             // sem título, ícone e botões do Windows (a barra fica só com a cor)
             let flags = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON | WTNCA_NOSYSMENU;

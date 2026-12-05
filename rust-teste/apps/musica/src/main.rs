@@ -260,7 +260,12 @@ fn embaralha(q: &mut [usize], first: usize) {
 fn play_from(list: &[usize], mut start: usize) {
     a().queue = list.to_vec();
     a().orig = list.to_vec();
-    if a().shuffle && !list.is_empty() {
+    if list.is_empty() {
+        return;
+    }
+    // um índice fora da lista (linha apagada, álbum vazio, clique depois de uma busca) começava o pânico aqui
+    start = start.min(list.len() - 1);
+    if a().shuffle {
         let first = list[start];
         embaralha(&mut a().queue, first);
         start = 0;
@@ -340,8 +345,9 @@ fn play_file(path: &str) {
         q = vec![idx];
         start = 0;
     }
-    a().queue = q;
-    play_index(start as i32);
+    // issue #2: um arquivo aberto por fora (duplo clique, "Abrir com") também entra na fila. Antes ele escrevia a
+    // queue na mão e tocava em ordem, mesmo com o aleatório ligado; agora passa por play_from, que respeita o modo.
+    play_from(&q, start);
 }
 fn session() -> Option<MediaPlaybackSession> {
     a().player.as_ref()?.PlaybackSession().ok()
@@ -754,7 +760,10 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_SCAN => {
                 let mut nv = *Box::from_raw(l.0 as *mut Vec<Song>);
+                // a música de agora, pelo caminho: os índices mudam quando a varredura acha ou perde um arquivo
+                let tocou = a().queue.get(a().pos as usize).map(|&i| a().songs[i].path.clone());
                 let qp: Vec<String> = a().queue.iter().map(|&i| a().songs[i].path.clone()).collect();
+                let op: Vec<String> = a().orig.iter().map(|&i| a().songs[i].path.clone()).collect();
                 for s in &a().songs {
                     if !nv.iter().any(|n| n.path.eq_ignore_ascii_case(&s.path)) {
                         nv.push(s.clone());
@@ -762,6 +771,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 a().songs = nv;
                 a().queue = qp.iter().filter_map(|p| a().songs.iter().position(|s| s.path.eq_ignore_ascii_case(p))).collect();
+                // issue #2: a ordem de antes do aleatório também é da fila antiga; sem remapear, desligar o botão ia para outra música (ou para fora da lista)
+                a().orig = op.iter().filter_map(|p| a().songs.iter().position(|s| s.path.eq_ignore_ascii_case(p))).collect();
+                a().pos = tocou.and_then(|p| a().queue.iter().position(|&i| a().songs[i].path.eq_ignore_ascii_case(&p))).map(|i| i as i32).unwrap_or(-1);
                 a().scanning = false;
                 build_rows();
                 invalidate();

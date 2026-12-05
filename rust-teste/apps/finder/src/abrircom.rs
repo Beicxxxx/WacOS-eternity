@@ -47,18 +47,59 @@ pub fn esquecer(ext: &str) {
     v.retain(|(x, _)| *x != e);
     gravar(&v);
 }
-/// o "nome" de um app do Abrir Com (o caminho do .exe nos programas comuns, o AUMID nos da Loja): o que fica guardado
+/// o "nome" de um app do Abrir Com (o caminho do .exe nos programas comuns, o nome do app nos da Loja): o que fica
+/// guardado. Sem nome nenhum do Windows, o nome de exibição serve para guardar e reencontrar depois.
 pub fn nome_de(h: &IAssocHandler) -> String {
     unsafe {
-        let Ok(n) = h.GetName() else { return String::new() };
-        let s = from_w(n.as_wide());
-        CoTaskMemFree(Some(n.0 as *const _));
-        s
+        if let Ok(n) = h.GetName() {
+            let s = from_w(n.as_wide());
+            CoTaskMemFree(Some(n.0 as *const _));
+            if !s.trim().is_empty() {
+                return s;
+            }
+        }
+        match h.GetUIName() {
+            Ok(n) => {
+                let s = from_w(n.as_wide());
+                CoTaskMemFree(Some(n.0 as *const _));
+                s
+            }
+            Err(_) => String::new(),
+        }
     }
+}
+/// o handler é o app guardado? (o guardado pode ser o caminho do .exe ou o nome do app, conforme o que o Windows dá)
+pub fn casa(h: &IAssocHandler, nome: &str) -> bool {
+    if nome.is_empty() {
+        return false;
+    }
+    unsafe {
+        if let Ok(n) = h.GetName() {
+            let s = from_w(n.as_wide());
+            CoTaskMemFree(Some(n.0 as *const _));
+            if s.eq_ignore_ascii_case(nome) {
+                return true;
+            }
+        }
+        if let Ok(n) = h.GetUIName() {
+            let s = from_w(n.as_wide());
+            CoTaskMemFree(Some(n.0 as *const _));
+            return s.eq_ignore_ascii_case(nome);
+        }
+    }
+    false
 }
 /// abre `path` com o app guardado para a extensão dele; false = não há escolha (ou o app não existe mais): o padrão
 pub fn abrir(owner: HWND, path: &str, ext: &str) -> bool {
     let Some(nome) = escolhido(ext) else { return false };
+    // issue #478: programa comum: o guardado é o caminho do .exe, que abre direto com o arquivo como argumento. Antes
+    // dependia de o Windows enumerar de novo o mesmo "Abrir Com" e do nome bater; quando não batia (ou o Invoke
+    // falhava), o duplo clique caía no player embutido do WacOS e a escolha do usuário era ignorada.
+    if std::path::Path::new(&nome).is_file() {
+        // caminho terminado em "\\" fecharia as aspas; o "." atrás da barra resolve (como no menu do Finder)
+        let arg = if path.ends_with('\\') { format!("\"{path}.\"") } else { format!("\"{path}\"") };
+        return shell_open(&nome, Some(&arg));
+    }
     let ew = wz(ext);
     unsafe {
         let Ok(en) = SHAssocEnumHandlers(pc(&ew), ASSOC_FILTER_NONE) else { return false };
@@ -69,7 +110,7 @@ pub fn abrir(owner: HWND, path: &str, ext: &str) -> bool {
                 break;
             }
             let Some(h) = h[0].take() else { break };
-            if nome_de(&h).eq_ignore_ascii_case(&nome) {
+            if casa(&h, &nome) {
                 if let Ok(d) = crate::shellmenu::get_ui_object::<comum::windows::Win32::System::Com::IDataObject>(owner, &[path.to_string()]) {
                     return h.Invoke(&d).is_ok();
                 }

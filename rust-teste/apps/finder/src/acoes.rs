@@ -461,7 +461,8 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
                 let mut sempre = Item::new(tr("Sempre Abrir Com"), 0);
                 for (k, h) in handlers.iter().enumerate() {
                     let nome = with.sub[k].label.clone();
-                    let marcado = !atual.is_empty() && crate::abrircom::nome_de(h).eq_ignore_ascii_case(&atual);
+                    // o "sempre" pode estar guardado como caminho do .exe ou como nome do app: o ✓ segue os dois
+                    let marcado = crate::abrircom::casa(h, &atual);
                     sempre.sub.push(Item::new(nome, M_ALWAYS0 + k as i32).checked(marcado));
                 }
                 sempre.sub.push(Item::sep());

@@ -513,6 +513,10 @@ fn call_user32(name: &str, h: HWND) -> bool {
     }
 }
 // pulso: a thread da interface soma 1 numa memória com nome que o vigia lê; parado há 20 s, o vigia reinicia o Shell
+// #2: a abertura é toda feita antes do laço de mensagens (a janela ShellMensagens nasce em principal.rs:2119 e o laço
+// só começa em principal.rs:2214): nesse trecho o pulso não sobe e a janela não responde a WM_NULL, então o vigia
+// encerrava o Shell e abria outro — na tela, o WacOS carregava duas vezes em todo boot frio. A folga vale só na abertura.
+const ABERTURA_MS: u32 = 90000;
 static PULSE: AtomicIsize = AtomicIsize::new(0);
 static PULSE_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn bump_pulse() {
@@ -3864,7 +3868,8 @@ pub fn watchdog(args: &[String]) -> bool {
             }
             let _ = CloseHandle(hp);
         };
-        let (mut pulse_since, mut last_loop) = (GetTickCount(), GetTickCount());
+        let nasceu = GetTickCount(); // #2: a folga de abertura conta daqui
+        let (mut pulse_since, mut last_loop) = (nasceu, nasceu);
         let mut r: WAIT_EVENT;
         if !proc_.is_invalid() && !ev.is_invalid() {
             let _ = RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F11.0 as u32);
@@ -3905,11 +3910,11 @@ pub fn watchdog(args: &[String]) -> bool {
                         last_pulse = v;
                         pulse_since = now;
                         despejou = false;
-                    } else if now.wrapping_sub(pulse_since) > 4000 && !despejou {
+                    } else if now.wrapping_sub(nasceu) > ABERTURA_MS && now.wrapping_sub(pulse_since) > 4000 && !despejou {
                         despejou = true;
                         despeja("a interface do Shell parou há 4 s");
                     }
-                    if v == last_pulse && now.wrapping_sub(pulse_since) > 20000 {
+                    if v == last_pulse && now.wrapping_sub(nasceu) > ABERTURA_MS && now.wrapping_sub(pulse_since) > 20000 {
                         restart("o Shell parou (sem pulso há 20 s); reiniciando", &mut done);
                     }
                     if done {
@@ -3927,11 +3932,11 @@ pub fn watchdog(args: &[String]) -> bool {
                 if hung_since == 0 {
                     hung_since = GetTickCount();
                 }
-                if GetTickCount().wrapping_sub(hung_since) > 4000 && !despejou {
+                if now.wrapping_sub(nasceu) > ABERTURA_MS && GetTickCount().wrapping_sub(hung_since) > 4000 && !despejou {
                     despejou = true;
                     despeja("a janela do Shell não responde há 4 s");
                 }
-                if GetTickCount().wrapping_sub(hung_since) > 15000 {
+                if now.wrapping_sub(nasceu) > ABERTURA_MS && GetTickCount().wrapping_sub(hung_since) > 15000 {
                     restart("o Shell não responde há 15 s; reiniciando", &mut done);
                 }
                 if done {

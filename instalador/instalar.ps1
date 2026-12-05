@@ -136,6 +136,27 @@ if ($temVelho) {
     Write-Host 'A instalação antiga (Sequoia Shell) foi trocada pelo WacOS.'
 }
 
+# 5b. Uma só porta de entrada (issue #2): versões antigas abriam o Shell por mais de um caminho no mesmo login — a
+# tarefa SequoiaShell (nome antigo), um valor em Run\ShellProprio (como o Windows shell) e a tarefa WacOS do passo 5.
+# Duas delas juntas davam dois Shells no boot. As sobras saem aqui mesmo que a pasta antiga já tenha sido apagada — e
+# a limpeza também roda na atualização, que antes pulava a etapa 5 inteira.
+$sobras = New-Object System.Collections.Generic.List[string]
+foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -in @('SequoiaShell') })) {
+    Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false -ErrorAction SilentlyContinue
+    $sobras.Add("tarefa $($t.TaskPath)$($t.TaskName)") | Out-Null
+}
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+foreach ($nome in @('ShellProprio', 'SequoiaShell', 'WacOSShell', 'WacOS')) {
+    if (Get-ItemProperty -Path $runKey -Name $nome -ErrorAction SilentlyContinue) {
+        Remove-ItemProperty -Path $runKey -Name $nome -ErrorAction SilentlyContinue
+        $sobras.Add("Run\$nome") | Out-Null
+    }
+}
+if ($sobras.Count -gt 0) {
+    Anota ('início automático: sobras removidas (' + ($sobras -join ', ') + ')')
+    Write-Host ('Início automático: removi ' + ($sobras -join ', ') + ' (o WacOS abre por um caminho só).')
+}
+
 # 1d. O que instalar. Atualização e -Silencioso: o que já estava (modo.txt; sem ele, o completo)
 $modoArq = Join-Path $dest 'modo.txt'
 $modo = if (Test-Path $modoArq) { (Get-Content $modoArq -Encoding utf8 | Select-Object -First 1).Trim() } else { 'completo' }

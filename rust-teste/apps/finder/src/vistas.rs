@@ -245,6 +245,11 @@ pub fn open(i: i32) {
         }
         return;
     }
+    // issue #209: arquivo do telefone (MTP) não tem caminho no disco: baixa para uma pasta temporária e abre
+    if e.path.starts_with("mtp:") {
+        mtp_abrir(&e);
+        return;
+    }
     if thumbs::ext(&e.path) == "lnk" {
         // atalho para pasta abre aqui mesmo
         let t = thumbs::link_target(&e.path);
@@ -273,6 +278,30 @@ pub fn open(i: i32) {
     let (p, d) = (wz(&e.path), wz(&s().folder));
     unsafe {
         ShellExecuteW(s().hwnd, PCWSTR::null(), pc(&p), PCWSTR::null(), pc(&d), SW_SHOWNORMAL);
+    }
+}
+/// issue #209: um arquivo do aparelho MTP não existe no disco: baixa para %TEMP%\WacOS-MTP e abre
+/// com o programa padrão. O nome pode trazer barra de algum aparelho esquisito; vira "_" no disco.
+fn mtp_abrir(e: &Entry) {
+    let resto = &e.path[4..];
+    let Some((dev, obj)) = resto.split_once('|') else {
+        return;
+    };
+    let nome: String = e.name.chars().map(|c| if c == '\\' || c == '/' { '_' } else { c }).collect();
+    if nome.trim().is_empty() {
+        return;
+    }
+    let dir = std::env::temp_dir().join("WacOS-MTP");
+    let _ = std::fs::create_dir_all(&dir);
+    let dest = dir.join(&nome);
+    match comum::wpd::baixar(dev, obj, &dest) {
+        Ok(()) => {
+            let (p, d) = (wz(&dest.to_string_lossy()), wz(&dir.to_string_lossy()));
+            unsafe {
+                ShellExecuteW(s().hwnd, PCWSTR::null(), pc(&p), PCWSTR::null(), pc(&d), SW_SHOWNORMAL);
+            }
+        }
+        Err(err) => flash(&format!("{}: {err}", tr("Não foi possível copiar do aparelho"))),
     }
 }
 pub fn open_selection() {

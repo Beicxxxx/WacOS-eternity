@@ -36,6 +36,7 @@ pub mod tahoe;
 pub mod temperatura;
 pub mod util;
 pub mod vidro;
+pub mod wpd; // MTP/WPD dos telefones (issue do Finder)
 
 pub use cfmt::Arg;
 pub use idioma::{tr, tr_pick};

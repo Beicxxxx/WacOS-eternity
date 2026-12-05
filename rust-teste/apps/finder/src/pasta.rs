@@ -386,7 +386,41 @@ pub fn strip_lnk(e: &mut Entry) {
 pub fn emblem_for(path: &str) -> u16 {
     s().emblems.iter().find(|(p, _)| same_path(p, path)).map(|x| x.1).unwrap_or(0)
 }
+/// issue #209: conteúdo de um aparelho MTP (telefone, cartão de memória). O "caminho" é
+/// "mtp:<aparelho>" na raiz do aparelho e "mtp:<aparelho>|<objeto>" dentro dele; quem responde é o WPD
+/// (comum::wpd), não o FindFirstFileW, porque nada disso vive no disco.
+fn read_entries_mtp(folder: &str) -> Vec<Entry> {
+    let resto = &folder[4..];
+    let (dev, obj) = match resto.split_once('|') {
+        Some((d, o)) => (d, o),
+        None => (resto, ""),
+    };
+    let mut lista: Vec<Entry> = match comum::wpd::listar_pasta(dev, obj) {
+        Ok(v) => v
+            .into_iter()
+            .map(|o| Entry {
+                label: o.nome.clone(),
+                name: o.nome,
+                path: if o.id.is_empty() { format!("mtp:{dev}") } else { format!("mtp:{dev}|{}", o.id) },
+                dir: o.pasta,
+                size: o.tamanho,
+                ..Default::default()
+            })
+            .collect(),
+        Err(e) => {
+            flash(&format!("{}{e}", tr("Não foi possível abrir ")));
+            return Vec::new();
+        }
+    };
+    // pastas primeiro, depois pelo nome — a mesma ordem das pastas do disco
+    lista.sort_by(|a, b| if a.dir != b.dir { b.dir.cmp(&a.dir) } else { cmp_logical(&a.name, &b.name) });
+    lista
+}
 pub fn read_entries(folder: &str) -> Vec<Entry> {
+    // issue #209: aparelho MTP não é caminho do disco: o WPD responde no lugar do FindFirstFileW
+    if folder.starts_with("mtp:") {
+        return read_entries_mtp(folder);
+    }
     use comum::windows::Win32::Storage::FileSystem::*;
     let mut out = Vec::new();
     let show_hidden = s().show_hidden;
@@ -471,6 +505,10 @@ pub fn watch_folder() {
 }
 /// Relê a pasta mantendo seleção, rolagem e miniaturas (sem piscar).
 pub fn reload() {
+    // recado deixado pela thread de envio ao aparelho (drop.rs): o flash só pode ser chamado aqui
+    if let Some(a) = crate::drop::tirar_aviso_mtp() {
+        flash(&a);
+    }
     if s().rename_idx >= 0 || s().searching {
         return; // não atrapalha quem está digitando um nome; resultados não são observados
     }
@@ -576,9 +614,11 @@ pub fn is_dir(p: &str) -> bool {
 }
 /// keep_columns: navegação feita pelas próprias colunas (não recomeça a fileira de colunas).
 pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
-    let mut a_ = attrs(path);
+    // issue #209: aparelho MTP: o caminho não existe no disco, então os testes de atributo não valem
+    let mtp = path.starts_with("mtp:");
+    let mut a_ = if mtp { Some(0x10u32) } else { attrs(path) };
     // raiz de unidade recém-conectada: o Windows ainda está montando o volume; tenta de novo por até ~1,5 s
-    if a_.is_none() && path.len() <= 3 && path.len() >= 2 && path.as_bytes()[1] == b':' {
+    if !mtp && a_.is_none() && path.len() <= 3 && path.len() >= 2 && path.as_bytes()[1] == b':' {
         for _ in 0..6 {
             if a_.is_some() {
                 break;
@@ -638,7 +678,9 @@ pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
     if s().view == View::Gallery && s().focus < 0 && !s().items.is_empty() {
         select_only(0); // a galeria sempre mostra um item
     }
-    watch_folder();
+    if !mtp {
+        watch_folder(); // o aparelho MTP não avisa mudança por notificação do Shell
+    }
     crate::set_title();
     crate::invalidate();
 }

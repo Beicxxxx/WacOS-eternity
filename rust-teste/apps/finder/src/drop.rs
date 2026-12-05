@@ -17,6 +17,7 @@ use comum::windows::Win32::System::Memory::*;
 use comum::windows::Win32::System::Ole::*;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::UI::Shell::*;
+use comum::windows::Win32::UI::WindowsAndMessaging::{SetTimer, SW_SHOWNORMAL};
 use comum::*;
 
 use crate::base::*;
@@ -147,6 +148,22 @@ pub fn drop_custom(sp: &DropSpot, paths: &[String]) {
         _ => {}
     }
 }
+/// issue #208: soltar arquivos sobre um programa abre o programa com eles, como no Explorador. O alvo de soltar do
+/// Windows para o próprio arquivo resolve os programas comuns, mas não existe para .bat/.cmd: aqui os caminhos vão
+/// como argumentos (entre aspas) e a pasta do programa é a pasta de trabalho.
+fn run_program(program: &str, paths: &[String]) {
+    if program.is_empty() || paths.is_empty() {
+        return;
+    }
+    // caminho terminado em "\" fecharia as aspas ("C:\pasta\"): o "." atrás da barra resolve, como no menu do Finder
+    let args: Vec<String> = paths.iter().map(|p| if p.ends_with('\\') { format!("\"{p}.\"") } else { format!("\"{p}\"") }).collect();
+    let args = args.join(" ");
+    let dir = parent(program);
+    let (pw, aw, dw) = (wz(program), wz(&args), wz(&dir));
+    unsafe {
+        let _ = ShellExecuteW(s().hwnd, PCWSTR::null(), pc(&pw), pc(&aw), pc(&dw), SW_SHOWNORMAL);
+    }
+}
 pub fn spring_load(path: &str) {
     navigate(path, true, "", false);
     crate::invalidate();
@@ -179,6 +196,77 @@ fn paths_of(d: &IDataObject) -> Vec<String> {
 }
 fn any_folder(paths: &[String]) -> bool {
     paths.iter().any(|p| is_dir(p))
+}
+
+// ---- enviar arquivos para um aparelho MTP (issue #209)
+/// O "caminho" do MTP do Finder é "mtp:<aparelho>" na raiz do aparelho e "mtp:<aparelho>|<objeto>" dentro
+/// dele (o mesmo formato que pasta.rs e vistas.rs usam). Aqui ele vira (aparelho, pasta) para o
+/// comum::wpd::enviar: a raiz do aparelho é o objeto "DEVICE", que é o pai da raiz no WPD (o enviar não
+/// traduz "" como o listar_pasta faz).
+fn mtp_alvo(path: &str) -> Option<(String, String)> {
+    let resto = path.strip_prefix("mtp:")?;
+    let (dev, obj) = match resto.split_once('|') {
+        Some((d, o)) => (d, o),
+        None => (resto, ""),
+    };
+    if dev.is_empty() {
+        return None;
+    }
+    let pasta = if obj.trim().is_empty() { "DEVICE".to_string() } else { obj.to_string() };
+    Some((dev.to_string(), pasta))
+}
+/// Recado da thread do envio para a thread da interface: o flash só pode ser chamado lá (o estado global do
+/// Finder não é seguro entre threads). A thread guarda o texto aqui e pede a recarga pelo timer T_RELOAD;
+/// pasta.rs::reload mostra o recado.
+static AVISO_MTP: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub fn tirar_aviso_mtp() -> Option<String> {
+    AVISO_MTP.lock().ok().and_then(|mut g| g.take())
+}
+/// Soltar arquivos do disco sobre uma pasta do aparelho: o WPD não tem alvo de soltar do Windows (nada disso
+/// vive no disco), então o envio sai numa thread e o soltar volta na hora como "copiar". Os que falharem viram
+/// um recado (nada de caixa de diálogo) e a lista se relê pelo timer T_RELOAD quando a thread termina.
+fn enviar_para_aparelho(alvo: &str, paths: &[String], hwnd: HWND) {
+    let Some((dev, pasta)) = mtp_alvo(alvo) else { return };
+    let mut arquivos: Vec<(String, String)> = Vec::new();
+    let mut recusados: Vec<String> = Vec::new();
+    for p in paths {
+        let nome = file_name(p);
+        if is_dir(p) {
+            recusados.push(nome); // pasta não vai: o WPD envia arquivo por arquivo e não monta a árvore
+        } else if !nome.is_empty() {
+            arquivos.push((p.clone(), nome));
+        }
+    }
+    if arquivos.is_empty() && recusados.is_empty() {
+        return;
+    }
+    flash(&tr("Enviando para o aparelho…"));
+    let h = hwnd.0 as isize;
+    let dev_id = dev.clone();
+    std::thread::spawn(move || {
+        let mut erros: Vec<String> = recusados.iter().map(|n| format!("{n} ({})", tr("pasta não é enviada"))).collect();
+        // o aparelho ainda está ligado? sem ele a lista do WPD vem vazia e nada de tentar arquivo por arquivo
+        let online = comum::wpd::listar_dispositivos().iter().any(|d| d.id == dev_id);
+        if online {
+            for (origem, nome) in &arquivos {
+                if let Err(e) = comum::wpd::enviar(&dev_id, &pasta, std::path::Path::new(origem), nome) {
+                    erros.push(format!("{nome} ({e})"));
+                }
+            }
+        } else {
+            erros.push(tr("o aparelho não está mais ligado"));
+        }
+        if !erros.is_empty() {
+            if let Ok(mut g) = AVISO_MTP.lock() {
+                *g = Some(format!("{}{}", tr("Não foi possível enviar: "), erros.join("; ")));
+            }
+        }
+        unsafe {
+            // a mesma recarga que a notificação de pasta do Windows agenda (T_RELOAD, 150 ms): o timer chega na
+            // thread da interface e ela relê a pasta, sem ninguém mexer no estado do Finder por aqui
+            let _ = SetTimer(HWND(h as *mut _), crate::T_RELOAD, 150, None);
+        }
+    });
 }
 
 #[derive(Default)]
@@ -295,13 +383,31 @@ impl IDropTarget_Impl for DropTarget_Impl {
                 spring_load(&path);
                 sp = self.spot_at(pt_);
             }
-            self.switch_to(if sp.kind == SpotKind::Folder { &sp.path } else { "" }, keys, pt_, allowed);
-            let inner = self.st.borrow().inner.clone();
-            match (&sp.kind, inner) {
-                (SpotKind::Folder, Some(i)) => {
-                    let _ = i.DragOver(keys, *pt_, eff);
+            if sp.programa {
+                // issue #208: programa (.exe, .bat, .cmd...): não existe alvo de soltar do Windows para o arquivo (o de
+                // .bat/.cmd não existe mesmo): quem aceita os arquivos é o Finder, então o alvo interno sai de cena
+                self.switch_to("", keys, pt_, allowed);
+                // soltar num programa não copia nem move nada: o efeito é o de "copiar" (o original fica onde está)
+                let cop = DROPEFFECT_COPY.0;
+                *eff = DROPEFFECT(if allowed.0 & cop != 0 || allowed.0 == 0 {
+                    cop
+                } else {
+                    allowed.0 & (cop | DROPEFFECT_LINK.0)
+                });
+            } else if sp.kind == SpotKind::Folder && mtp_alvo(&sp.path).is_some() {
+                // pasta do telefone: não existe alvo de soltar do Windows (nada vive no disco); quem copia é o
+                // WPD, na thread do Drop, então aqui só se mostra o "copiar"
+                self.switch_to("", keys, pt_, allowed);
+                *eff = DROPEFFECT_COPY;
+            } else {
+                self.switch_to(if sp.kind == SpotKind::Folder { &sp.path } else { "" }, keys, pt_, allowed);
+                let inner = self.st.borrow().inner.clone();
+                match (&sp.kind, inner) {
+                    (SpotKind::Folder, Some(i)) => {
+                        let _ = i.DragOver(keys, *pt_, eff);
+                    }
+                    _ => *eff = DROPEFFECT(self.custom_effect(&sp).0 & allowed.0),
                 }
-                _ => *eff = DROPEFFECT(self.custom_effect(&sp).0 & allowed.0),
             }
             if let Some(h) = &self.helper {
                 let p = POINT { x: pt_.x, y: pt_.y };
@@ -329,7 +435,29 @@ impl IDropTarget_Impl for DropTarget_Impl {
                 let _ = h.Drop(d, &p, *eff);
             }
             let sp = self.spot_at(pt_);
-            if sp.kind == SpotKind::Folder {
+            if sp.kind == SpotKind::Folder && sp.programa {
+                // issue #208: abre o programa com os caminhos soltos como argumentos (todos, com aspas), como o
+                // Explorador; antes o soltar caía no alvo do Windows, que não existe para .bat/.cmd, e nada acontecia
+                let mut paths = self.st.borrow().paths.clone();
+                if paths.is_empty() {
+                    if let Some(d) = d {
+                        paths = paths_of(d);
+                    }
+                }
+                run_program(&sp.path, &paths);
+                *eff = DROPEFFECT_COPY;
+            } else if sp.kind == SpotKind::Folder && mtp_alvo(&sp.path).is_some() {
+                // soltar sobre uma pasta do telefone: o envio sai numa thread e o arrasto termina na hora como
+                // "copiar" (o original fica onde está); o fim do envio chega pelo timer T_RELOAD
+                let mut paths = self.st.borrow().paths.clone();
+                if paths.is_empty() {
+                    if let Some(d) = d {
+                        paths = paths_of(d);
+                    }
+                }
+                enviar_para_aparelho(&sp.path, &paths, self.hwnd);
+                *eff = DROPEFFECT_COPY;
+            } else if sp.kind == SpotKind::Folder {
                 self.switch_to(&sp.path, keys, pt_, *eff);
                 let inner = self.st.borrow_mut().inner.take();
                 match (inner, d) {

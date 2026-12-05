@@ -470,6 +470,32 @@ const G_GANCHOS: [GanchoChromium; 2] = [
     // mesmo da 157)
     GanchoChromium { dll: "chrome.dll", vt: 0x103506d8, slot: 123, func: 0x3706430, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
 ];
+/// os primeiros 16 bytes de BrowserFrameViewWin::GetBrowserLayoutParams, iguais nas versões medidas (157 e 158)
+const SIG_ABAS: [u8; 16] = [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10];
+/// os mesmos 8 primeiros bytes como u64 (little-endian): o .text do Electron passa de 200 MB e comparar 8 bytes antes
+/// de olhar os 16 é o que mantém a varredura rápida
+const SIG_ABAS_8: u64 = 0x110f_c057_0fd0_8948;
+/// a vaga que o Chrome usa na tabela virtual e o tamanho dela (157 e 158: a 123 de 144)
+const VAGA_ABAS: usize = 123;
+const TAM_TABELA_ABAS: usize = 144;
+/// já varridos nesta sessão (endereço base do módulo): a varredura é pesada e não se repete por janela nova, mas
+/// também não pode ser única para a sessão inteira. O Electron traz o Chromium dentro do próprio .exe e a assinatura
+/// do Chrome não existe lá; com uma trava só de sessão, um app Electron aberto antes deixaria o Chrome sem os botões
+/// do Mac até reiniciar o programa.
+const MAX_VARRIDOS: usize = 8;
+static G_VARRIDOS: [AtomicIsize; MAX_VARRIDOS] = [
+    AtomicIsize::new(0),
+    AtomicIsize::new(0),
+    AtomicIsize::new(0),
+    AtomicIsize::new(0),
+    AtomicIsize::new(0),
+    AtomicIsize::new(0),
+    AtomicIsize::new(0),
+    AtomicIsize::new(0),
+];
+/// a vaga encontrada pela assinatura fica guardada: o Chrome abre várias janelas e a varredura acontece uma vez só
+static G_ABAS_SLOT: AtomicIsize = AtomicIsize::new(0);
+static G_ABAS_FUNC: AtomicIsize = AtomicIsize::new(0);
 #[cfg(target_arch = "x86_64")]
 type LayoutParamsFn = unsafe extern "system" fn(*mut core::ffi::c_void, *mut core::ffi::c_void) -> *mut core::ffi::c_void;
 #[cfg(target_arch = "x86")]
@@ -502,6 +528,168 @@ unsafe extern "system" fn layout_params_hook(self_: *mut core::ffi::c_void, out:
 #[cfg(target_arch = "x86")]
 unsafe extern "fastcall" fn layout_params_hook(self_: *mut core::ffi::c_void, out: *mut core::ffi::c_void) -> *mut core::ffi::c_void {
     layout_params_corpo(self_, out)
+}
+/// lê um inteiro do módulo sem exigir alinhamento
+unsafe fn le_u16(p: *const u8) -> u16 {
+    std::ptr::read_unaligned(p as *const u16)
+}
+unsafe fn le_u32(p: *const u8) -> u32 {
+    std::ptr::read_unaligned(p as *const u32)
+}
+unsafe fn le_usize(p: *const u8) -> usize {
+    std::ptr::read_unaligned(p as *const usize)
+}
+unsafe fn le_u64(p: *const u8) -> u64 {
+    std::ptr::read_unaligned(p as *const u64)
+}
+/// o ponteiro guardado em p aponta para dentro de (va, va+tam) do módulo?
+unsafe fn aponta_no_texto(base: *mut u8, text: (usize, usize), p: *const u8) -> bool {
+    let v = le_usize(p);
+    let b = base as usize;
+    if v < b {
+        return false;
+    }
+    let r = v - b;
+    r >= text.0 && r < text.0 + text.1
+}
+/// Acha a vaga das abas pela assinatura, sem tabela de versões. A assinatura tem de aparecer UMA vez no .text e o único
+/// ponteiro para ela tem de estar na vaga 123 (122 ponteiros de código antes, o resto da tabela de 144 depois). É o que
+/// separa o Chrome dos builds nunca medidos: em 02/12 a busca só pela assinatura casava com Brave, Chrome Beta e Helium,
+/// e no Chromium 156 caía na vaga 124.
+unsafe fn acha_abas_por_assinatura_em(base: *mut u8) -> Option<(*mut usize, usize)> {
+    if base.is_null() {
+        return None;
+    }
+    let e_lfanew = le_u32(base.add(0x3C)) as usize;
+    if e_lfanew < 0x40 || e_lfanew > 0x400 {
+        return None;
+    }
+    let nt = base.add(e_lfanew);
+    let nsec = le_u16(nt.add(6)) as usize;
+    let opt_size = le_u16(nt.add(20)) as usize;
+    let imagem = le_u32(nt.add(24 + 56)) as usize;
+    let tabela = nt.add(24 + opt_size);
+    let mut text = (0usize, 0usize);
+    let mut dados: [(usize, usize); 8] = [(0, 0); 8];
+    let mut ndados = 0usize;
+    for k in 0..nsec.min(96) {
+        let s = tabela.add(k * 40);
+        let nome = std::slice::from_raw_parts(s, 8);
+        let vsize = le_u32(s.add(8)) as usize;
+        let va = le_u32(s.add(12)) as usize;
+        if nome.starts_with(b".text") && nome[5] == 0 {
+            text = (va, vsize);
+        } else if ndados < dados.len() && (nome.starts_with(b".rdata") && nome[6] == 0 || nome.starts_with(b".data") && nome[5] == 0) {
+            dados[ndados] = (va, vsize);
+            ndados += 1;
+        }
+    }
+    if text.1 < 64 || text.0 + text.1 > imagem {
+        return None;
+    }
+    // a assinatura, uma vez só em todo o .text
+    let ini = base.add(text.0);
+    let fim = base.add(text.0 + text.1) as usize;
+    let mut achado = 0usize;
+    let mut n = 0;
+    let mut p = ini as usize;
+    while p + 16 <= fim {
+        if le_u64(p as *const u8) == SIG_ABAS_8 && std::slice::from_raw_parts(p as *const u8, 16) == &SIG_ABAS[..] {
+            achado = p - base as usize;
+            n += 1;
+            if n > 1 {
+                return None;
+            }
+        }
+        p += 1;
+    }
+    if n != 1 {
+        return None;
+    }
+    let alvo = base as usize + achado;
+    let mut res: Option<(*mut usize, usize)> = None;
+    let mut varios = false;
+    for d in &dados[..ndados] {
+        if d.1 < 8 {
+            continue;
+        }
+        let mut q = base.add(d.0) as usize;
+        let qfim = base.add(d.0 + d.1 - 8) as usize;
+        while q <= qfim {
+            if le_usize(q as *const u8) == alvo {
+                let r = q - base as usize;
+                let mut tras = 0usize;
+                while tras < 512 {
+                    let passo = (tras + 1) * 8;
+                    if r < passo {
+                        break;
+                    }
+                    if !aponta_no_texto(base, text, (base as usize + r - passo) as *const u8) {
+                        break;
+                    }
+                    tras += 1;
+                }
+                let mut adiante = 0usize;
+                while adiante < 512 {
+                    let depois = r + (adiante + 1) * 8;
+                    if depois >= imagem {
+                        break;
+                    }
+                    if !aponta_no_texto(base, text, (base as usize + depois) as *const u8) {
+                        break;
+                    }
+                    adiante += 1;
+                }
+                if tras == VAGA_ABAS && tras + adiante + 1 == TAM_TABELA_ABAS {
+                    if res.is_some() {
+                        varios = true;
+                    } else {
+                        res = Some((q as *mut usize, alvo));
+                    }
+                }
+            }
+            q += 8;
+        }
+    }
+    if varios {
+        None
+    } else {
+        res
+    }
+}
+/// este módulo já foi varrido? (uma vez por módulo, não uma vez por sessão)
+fn modulo_varrido(base: *mut u8) -> bool {
+    let b = base as isize;
+    if b == 0 {
+        return true;
+    }
+    G_VARRIDOS.iter().any(|a| a.load(Ordering::SeqCst) == b)
+}
+fn marca_modulo_varrido(base: *mut u8) {
+    let b = base as isize;
+    if b == 0 {
+        return;
+    }
+    for a in G_VARRIDOS.iter() {
+        if a.compare_exchange(0, b, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            return;
+        }
+        if a.load(Ordering::SeqCst) == b {
+            return;
+        }
+    }
+}
+/// põe o ponteiro do gancho na vaga e guarda a função original
+unsafe fn poe_gancho_abas(slot: *mut usize, func: usize) -> bool {
+    let mut old = PAGE_PROTECTION_FLAGS(0);
+    if VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), PAGE_READWRITE, &mut old).is_err() {
+        return false;
+    }
+    G_LP_ORIG.store(func as isize, Ordering::SeqCst);
+    std::ptr::write_volatile(slot, layout_params_hook as *const () as usize);
+    let _ = VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), old, &mut old);
+    G_LP_SLOT.store(slot as isize, Ordering::SeqCst);
+    true
 }
 /// PROVA: só no Chrome de teste aberto com --wacos-teste-abas
 pub fn prova_abas() -> bool {
@@ -543,19 +731,51 @@ pub fn gancho_abas(on: bool) -> bool {
             if *slot != func as usize || std::slice::from_raw_parts(func, 16) != e.sig {
                 continue; // outra versão: não mexe
             }
-            let mut old = PAGE_PROTECTION_FLAGS(0);
-            if VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), PAGE_READWRITE, &mut old).is_err() {
-                continue;
+            if poe_gancho_abas(slot, func as usize) {
+                return true;
             }
-            G_LP_ORIG.store(func as isize, Ordering::SeqCst);
-            std::ptr::write_volatile(slot, layout_params_hook as *const () as usize);
-            let _ = VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), old, &mut old);
-            G_LP_SLOT.store(slot as isize, Ordering::SeqCst);
+        }
+        // versão fora da tabela: o Chrome se atualiza sozinho e cada build recompila o chrome.dll (os endereços da tabela
+        // mudam; 157 -> 158.37 -> 158.108 é o caso real de 27/11 a 05/12). Antes, sem a versão na tabela a faixa inteira
+        // "recusava" e os botões do Mac sumiam (issues #529 #545 #520 #562 #564 #524). Agora acha pela assinatura, com a
+        // conferência de vaga (123) e tamanho (144) que a busca de 02/12 não fazia. Se falhar, não mexe mais nesta sessão
+        // já achou numa janela anterior deste processo (o Chrome abre várias): põe de novo na mesma vaga
+        let ja = G_ABAS_SLOT.load(Ordering::SeqCst) as *mut usize;
+        if !ja.is_null() && poe_gancho_abas(ja, G_ABAS_FUNC.load(Ordering::SeqCst) as usize) {
             return true;
         }
-        // versão fora da tabela: não mexe (build-63, issues #529 #545 #520 #562 #564 #524). A busca automática pela
-        // assinatura (02/12) casava com funções de builds nunca medidas (Brave, Chrome Beta, Helium; no Chromium 156 caiu
-        // no slot 124): só versões conferidas ao vivo entram na tabela; nas outras a faixa recusa como antes
+        // o código do Chromium não mora sempre no chrome.dll: o Chrome o compila lá, mas os apps Electron
+        // (Tencent Docs, Discord, VS Code) compilam tudo dentro do próprio .exe. A assinatura e a conferência
+        // de vaga (123) e tamanho (144) continuam as mesmas; muda só o módulo onde procurar. Cada módulo é
+        // varrido uma vez só: falhar no .exe de um Electron não impede achar o chrome.dll aberto depois.
+        let mut bases: [*mut u8; 6] = [std::ptr::null_mut(); 6];
+        let mut n = 0usize;
+        if let Ok(m) = GetModuleHandleW(None) {
+            bases[n] = m.0 as *mut u8;
+            n += 1;
+        }
+        for dll in ["chrome.dll", "msedge.dll", "libcef.dll", "opera_browser.dll", "vivaldi.dll"] {
+            if let Ok(m) = GetModuleHandleW(pc(&wz(dll))) {
+                let b = m.0 as *mut u8;
+                if !b.is_null() && !bases[..n].contains(&b) && n < bases.len() {
+                    bases[n] = b;
+                    n += 1;
+                }
+            }
+        }
+        for b in &bases[..n] {
+            if modulo_varrido(*b) {
+                continue;
+            }
+            marca_modulo_varrido(*b);
+            if let Some((slot, func)) = acha_abas_por_assinatura_em(*b) {
+                if poe_gancho_abas(slot, func) {
+                    G_ABAS_SLOT.store(slot as isize, Ordering::SeqCst);
+                    G_ABAS_FUNC.store(func as isize, Ordering::SeqCst);
+                    return true;
+                }
+            }
+        }
     }
     false
 }

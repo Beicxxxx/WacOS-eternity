@@ -415,11 +415,15 @@ pub fn sort_items() {
             return keys[ia].0.cmp(&keys[ib].0);
         }
         use std::cmp::Ordering::*;
+        // issue #210: em "Este Computador" a ordem é a da letra da unidade (C, D, E...), e não a do rótulo do disco
+        // ("Disco Local (C:)"), que saía pelo nome; a "Nome" do menu vale essa ordem, então o padrão já vem por letra.
+        // Volumes sem letra (caminho começando em "\\") ficam no fim.
+        let drive = |p: &str| {
+            let c = p.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or(' ');
+            (if c.is_ascii_alphabetic() { 0u8 } else { 1 }, c)
+        };
         let mut c = match col {
-            SortCol::Letter if s().tag_view == VIEW_COMPUTER => {
-                let up = |p: &str| p.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or(' ');
-                up(&a.path).cmp(&up(&b.path))
-            }
+            SortCol::Name | SortCol::Letter if s().tag_view == VIEW_COMPUTER => drive(&a.path).cmp(&drive(&b.path)),
             SortCol::Name | SortCol::Letter => {
                 // fora de "Este Computador" a ordem por letra vira a por nome
                 if a.dir != b.dir && gb == GroupBy::None {
